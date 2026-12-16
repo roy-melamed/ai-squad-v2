@@ -10,10 +10,12 @@ From the repository root, run the following commands.
 
 ```sh
 python3 -m ai_squad v2 pilot
-python3 -m unittest discover -s tests
+python3 verify.py
 ```
 
-The pilot compares the original Board queue with V2 on the same two inputs. Both receive a worker that saves its result and loses the first reply. A simulated operator recovers the original Board claim. V2 reads back the durable result when the scheduler returns. The baseline is the Board API, which is narrower than a complete installation with extra recovery scripts. Time and disk use vary. Inspect `pairs` for raw actions, evidence and decision counts. The test fails on missed defects, budget overruns or failure to reduce manual recovery.
+The `v2 pilot` command measures only the matched booking benchmark. Use `python3 verify.py` for the overall isolated pilot verdict. It requires the benchmark, full suite, process restart, independent alert, stalled worker, blocked coordinator, adapter swaps and rollback checks to pass.
+
+The benchmark compares the original Board queue with V2 on the same two inputs. Both receive a worker that saves its result and loses the first reply. A simulated operator recovers the original Board claim. V2 reads back the durable result when the scheduler returns. The baseline is the Board API, which is narrower than a complete installation with extra recovery scripts. Time and disk use vary. Inspect `pairs` for raw actions, evidence and decision counts. The test fails on missed defects, budget overruns or failure to reduce manual recovery.
 
 Tests use temporary directories, child processes and loopback HTTP servers. The two recorded model protocols exercise parsing and refusal handling without paid inference. Installed clients use the command `ai-squad-v2` in an isolated environment. Avoid installing both generations into one environment because they share a Python import name.
 

@@ -336,6 +336,9 @@ def _candidate(outcome):
 
 def _decision(event, outcome, config):
     question = _question(outcome)
+    if (question is None and event.get("decision") in ("pause", "resume")
+            and not outcome["accepted"]):
+        question = {"id": f'{outcome["spec"]["id"]}:pause:{outcome["revision"]}'}
     if (event.get("author") != config["human"] or event.get("verified") is not True
             or question is None or event.get("question") != question["id"]
             or event.get("edited", False) is not False
@@ -557,7 +560,9 @@ def _observe(state, operation, receipt, config, now, report):
     if receipt not in operation["receipts"]:
         operation["receipts"].append(deepcopy(receipt))
     status = receipt["status"]
-    operation["state"] = "received" if status == "received" else status
+    operation["state"] = status
+    if status == "received":
+        operation.setdefault("acknowledged_at", now)
     report["reconciled"].append(key)
     if status == "refused":
         report["held"].append(key)
@@ -617,7 +622,8 @@ def _tracker_intents(state, config, now):
             "question": question,
         }
         previous = outcome.get("projection")
-        if previous is None or previous["content"] != card:
+        if (previous is None or previous["content"] != card
+                or (status != "accepted" and previous["next_check"] <= now)):
             outcome["projection"] = {"content": card, "next_check": now + config["next_check_seconds"],
                                      "generation": 0 if previous is None else previous["generation"] + 1}
         yield {**card, "next_check": outcome["projection"]["next_check"]}
@@ -725,6 +731,12 @@ def scan_once(config, store, harness, model, tracker, clock):
                 continue
             for operation in _open_operations(state, channel):
                 _external(store, state, operation, adapter.readback, config, now, report)
+                if (channel == "worker" and operation["state"] == "received"
+                        and now - operation["acknowledged_at"] >= config["next_check_seconds"]):
+                    operation["state"] = "held"
+                    key = operation["reservation"]["id"]
+                    if key not in report["held"]:
+                        report["held"].append(key)
 
         gaps, passed, inflight = _gaps(state, config)
         prior = [op for op in state["operations"].values() if op["channel"] == "worker"]

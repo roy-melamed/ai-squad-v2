@@ -115,7 +115,7 @@ def _apply(state, reservation, intent, permissions):
 def _decision(state, event, card):
     outcome, revision = event["outcome"], event["revision"]
     if (event["edited"] is not False or event["author"] != state["binding"]["human"]
-            or card["owner"] != event["author"]
+            or (event["decision"] not in ("pause", "resume") and card["owner"] != event["author"])
             or revision != state["revisions"][outcome]
             or card.get("revision", revision) != revision
             or card["status"] not in state["board"]["layout"]["columns"]):
@@ -123,7 +123,8 @@ def _decision(state, event, card):
     action, question = event["decision"], event["question"]
     current = (card.get("question") or {}).get("id")
     if action in ("pause", "resume"):
-        if not _text(question) or question != current:
+        control = f"{outcome}:pause:{revision}"
+        if card["status"] == "accepted" or question != (current or control):
             return False
         paused = state["paused"].get(outcome, False)
         if paused != (action == "resume"):
