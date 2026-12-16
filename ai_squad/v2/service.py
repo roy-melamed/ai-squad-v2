@@ -13,7 +13,8 @@ import sys
 import time
 
 from .broker import run_cycle
-from .dispatch import cycle, digest, plan
+from .dispatch import cycle, digest
+from .comparison import compare, observe
 from .handoff import inspect_queue
 from .live_ledger import Ledger
 from .workers import NativeHarness, _decode
@@ -145,10 +146,10 @@ def shadow(binding):
     rows = tracker.snapshot()
     caps = workers.capabilities()
     verified = valid_routes(binding, tracker)
-    result = plan(binding["policy"], rows, verified, caps, [])
+    result = compare(binding["policy"], observe(binding), rows, verified, caps)
     require(before["checkpoint"] == journal(binding)["checkpoint"], "legacy writer advanced during comparison")
     return dict(project=project, watermark=result["watermark"], decisions=result["decisions"],
-                worker_actions=caps, access=access, journal=before, verified=sorted(verified),
+                matches=result["matches"], paired=result["paired"], worker_actions=caps, access=access, journal=before, verified=sorted(verified),
                 proposed=len(result["queue"]), binding=digest(binding), package=package_id())
 
 
@@ -184,7 +185,8 @@ def _scan(binding, state, capacity):
     for pending in ledger.pending():
         if pending["action"] == "assess":
             client.bind(pending)
-    report = cycle(binding["policy"], tracker, workers, ledger,
+    policy = dict(binding["policy"], consumed=observe(binding)["items"])
+    report = cycle(policy, tracker, workers, ledger,
                    lambda _: valid_routes(binding, tracker), fence, capacity=capacity)
     record_changes(state, report)
     return report
@@ -242,7 +244,7 @@ def main():
             except Exception as exc:
                 results[project] = {"error": type(exc).__name__}
         print(json.dumps(results, sort_keys=True))
-        return int(any("error" in report for report in results.values()))
+        return int(any(not report.get("matches") for report in results.values()))
     root = registry.parent
     with ownership(root):
         while not (root / "stop").exists():

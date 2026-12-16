@@ -70,10 +70,15 @@ def plan(policy, rows, verified, capabilities, history):
     """Pure. Only supplied identities and current evidence participate in selection."""
     project, routes = policy["project"], policy["routes"]
     occupied, unresolved, refused, finished, ids = set(), set(), set(), {}, set()
+    consumed = {(k, item["revision"]) for k, item in policy.get("consumed", {}).items()
+                if item["receipts"]}
     for job, receipt in history:
         if job["project"] != project:
             raise ValueError("foreign journal")
         ids.add(job["id"])
+        if job["action"] == "consumed":
+            consumed.add((job["outcome"], job["revision"]))
+            continue
         key = job["outcome"]
         if not receipt or receipt["status"] == "received":
             unresolved.add(key)
@@ -92,7 +97,7 @@ def plan(policy, rows, verified, capabilities, history):
             route = routes[key]
             identity = [project, row["id"], _trigger(row, route), "assess"]
             op = digest(identity)
-            if op in ids:
+            if op in ids or (key, digest(row)) in consumed:
                 reason = "already reserved"
             elif key in refused:
                 reason = "held"

@@ -9,6 +9,7 @@ from ai_squad.v2.pilot import run_pilot
 
 
 REQUIRED = {
+    "paired_observation": "test_previously_delivered_action_never_replays",
     "live_recovery": "test_lost_worker_and_tracker_ack_recover_without_replay",
     "live_fence": "test_rollback_cannot_overlap_and_keeps_receipts",
     "live_isolation": "test_scan_drains_all_projects_on_outage_and_full_capacity",
