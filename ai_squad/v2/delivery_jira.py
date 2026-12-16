@@ -11,15 +11,13 @@ owner (initial role), status (initial ID), question (or null), and dependencies
 is the engine owner alias for open work, defaulting to owner. Map acceptance to
 the review stage. A verified accept reply never advances the native Jira status.
 
-The existing Agents OAuth connection submits at most one fields-object edit
-or transition, rechecks the result and authorization, then posts one signed
-comment. Never replace the labels collection. A native write_credential in the
-reader's format instead submits the complete change in one request. Combined
-status and owner changes require a suitable transition screen. A partial write
-remains pending for reconciliation without retry. The supervisor holds the writer
-lock and supplies authorize(job), verifying the pending reservation and current
-grant at the mutation boundary. Omitting this callback disables all writes.
-Recovery calls readback only. No installation, board administration or release.
+Split edits, transitions and signed comments have separate reservations in the
+parent DeliveryLedger. With the exclusive writer lock, supply authorize(job)
+and authorize_comment(job, evidence) to fence every follow-on operation. Call
+recover_comment(job) only under that lock on a pending job. readback is passive.
+Never retry uncertain sends. A native write_credential in the reader's format
+instead submits the complete change in one request on a compatible screen.
+Never replace all labels. No installation, administration or release.
 """
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -122,7 +120,9 @@ def _decode(lines):
 
 
 class DeliveryJira:
-    def __init__(self, config, *, authorize=None):
+    def __init__(self, config, *, authorize=None, ledger=None, authorize_comment=None):
+        self.ledger = ledger
+        self.authorize_comment = authorize_comment
         self.reader = _Reader(config)
         self.config = c = self.reader.config
         self.authorize = authorize
@@ -199,7 +199,7 @@ class DeliveryJira:
         return digest([c["site"], c["project_id"], c["generation"], key, c["routes"][key],
                        fields, comments])
 
-    def _issue(self, key, *, after_edit=None):
+    def _issue(self, key):
         c, reader = self.config, self.reader
         route = c["routes"][key]
         path = "issue/" + route["id"]
@@ -237,18 +237,14 @@ class DeliveryJira:
         latest = reader._api(path, fields="updated")
         _check(latest["id"] == row["id"] and latest["key"] == key
                and latest["fields"]["updated"] == fields["updated"], "issue changed during read")
-        if after_edit is not None:
-            # No other comment or dependency change may be folded into this reservation.
-            intent, before = after_edit
-            _check(self._source(key, before, comments) == intent["source"]
-                   and fields["updated"] != before["updated"] and ready, "concurrent issue change")
-            _check(self._matches_edit(intent["projection"], before, fields), "incomplete Jira edit")
         source = self._source(key, fields, comments)
         item = dict(id=key, revision=route["revision"], criterion=route["criterion"],
                     expected=route["expected"], owner=route.get("work_owner", route["owner"]),
                     authorized=route["authorized"], held=key in c["holds"] or not valid,
                     dependencies_ready=ready, source=source, projection=projection,
                     question=route.get("question"), replies=replies if valid else [])
+        fields["_guard"] = digest([fields.get("summary"), fields.get("description"),
+                                   fields["issuelinks"], comments])
         return item, fields, marker, valid
 
     def read(self):
@@ -333,53 +329,259 @@ class DeliveryJira:
             to = matches[0]["to"]
             _check(to["id"] == target and to["name"] == c["active"][target]
                    and to["statusCategory"]["key"] in ("new", "indeterminate")
-                   and editable <= matches[0]["fields"].keys(), "wrong transition or screen")
+                   and not any(field.get("required") and name not in editable
+                               for name, field in matches[0]["fields"].items()),
+                   "wrong transition or required fields")
+            if not editable <= matches[0]["fields"].keys():
+                _check(not any(
+                    field.get("required") for field in matches[0]["fields"].values()),
+                    "incompatible transition screen")
+                change["split"] = True
             change["transition"] = {"id": transition}
         return change
 
-    def _matches_edit(self, projection, before, fields):
-        c = self.config
-        role = c["roles"][projection["owner"]]
-        status = self._status(projection)
-        labels = list(before["labels"])
-        old = self.reader._owner(before)
-        if not c["field"] and role != old:
-            labels.remove(c["owners"][old])
-            labels.append(c["owners"][role])
-        return (fields["status"]["id"] == status and fields["status"]["name"] == c["active"][status]
-                and fields["status"]["statusCategory"]["key"] in ("new", "indeterminate")
-                and self.reader._owner(fields) == role
-                and self.reader._account(fields["assignee"]) == (
-                    "human" if projection["owner"] == c["human"] else "agents")
-                and fields["assignee"].get("active") is True
-                and all(fields[name] == before[name] for name in ("summary", "description", "issuelinks"))
-                and sorted(fields["labels"]) == sorted(labels))
+    def _events(self, job, phase=None, value=None):
+        """Append one immutable reservation or receipt under the exact parent intent."""
+        ledger = self.ledger
+        if ledger is None:
+            _check(phase is None, "missing phase ledger")
+            return {}
+        with ledger._db(write=phase is not None) as db:
+            if phase:
+                db.execute("""CREATE TABLE IF NOT EXISTS jira_effects (
+                    job TEXT NOT NULL, phase TEXT NOT NULL, record TEXT NOT NULL,
+                    PRIMARY KEY (job, phase))""")
+                _check(db.execute("SELECT body,terminal FROM jobs WHERE id=?", (job["id"],)).fetchone()
+                       == (ledger._job_body(job), None), "no pending project reservation")
+                record = dict(job=digest(job), binding=digest(self.config), value=value)
+                record["signature"] = self._signature(job["outcome"], digest(job), [phase, digest(record)])
+                inserted = db.execute("INSERT OR IGNORE INTO jira_effects VALUES (?,?,?)",
+                                      (job["id"], phase, json.dumps(record, sort_keys=True)))
+                _check(inserted.rowcount == 1, "duplicate Jira phase")
+            elif not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jira_effects'").fetchone():
+                return {}
+            events = {}
+            for name, raw in db.execute("SELECT phase,record FROM jira_effects WHERE job=?", (job["id"],)):
+                record = json.loads(raw)
+                signature = record.pop("signature")
+                expected = self._signature(job["outcome"], digest(job), [name, digest(record)])
+                _check(hmac.compare_digest(signature, expected) and record["job"] == digest(job)
+                       and record["binding"] == digest(self.config), "altered or crossed Jira effect")
+                events[name] = record["value"]
+            return events
 
-    def _oauth_edit(self, client, job, change, before):
-        """Require the pinned connector dialect. An uncertain mutation ends this attempt."""
-        key = job["outcome"]
-        update = {name: value for name, value in change["update"].items() if name != "comment"}
-        args = {name: change[name] for name in ("transition", "fields") if name in change}
-        if not args and not update:
-            return
-        if "transition" in args:
-            tool = "transitionJiraIssue"
-            if update:
-                args["update"] = update
-        else:
-            _check(not update, "OAuth edit cannot safely replace labels")
-            tool = "editJiraIssue"
+    def _guard(self, fields):
+        c = self.config
+        status = fields["status"]
+        _check(status["id"] not in c["human_only"] and status["name"] == c["active"][status["id"]]
+               and status["statusCategory"]["key"] in ("new", "indeterminate")
+               and fields["assignee"]["active"] is True, "unverified intermediate status")
+        return dict(status=status["id"], owner=c["owners"][self.reader._owner(fields)],
+                    assignee=fields["assignee"]["accountId"], labels=sorted(fields["labels"]),
+                    immutable=fields["_guard"])
+
+    def _plan(self, job, change, fields):
+        """Prefer a single transition screen. Pin exact expected intermediate fields."""
+        before = self._guard(fields)
+        final = deepcopy(before)
+        edits = {}
+        if "fields" in change:
+            edits["fields"] = values = change["fields"]
+            if self.config["field"] in values:
+                final["owner"] = values[self.config["field"]]["id"]
+            if "assignee" in values:
+                final["assignee"] = values["assignee"]["accountId"]
+        if "labels" in change["update"]:
+            labels = change["update"]["labels"]
+            edits["update"] = {"labels": labels}
+            final["labels"].remove(labels[0]["remove"])
+            final["owner"] = labels[1]["add"]
+            final["labels"] = sorted(final["labels"] + [final["owner"]])
+        steps = []
+        if edits and ("transition" not in change or change.get("split")):
+            if self.writer:
+                tag = self._signature(job["outcome"], digest(job), ["edit"])
+                edits["historyMetadata"] = {"type": "squad", "extraData": {"reservation": tag}}
+            steps.append(dict(name="edit", args=edits, target=deepcopy(final)))
+            edits = {}
+        if "transition" in change:
+            final["status"] = self._status(job["packet"]["intent"]["projection"])
+            tag = self._signature(job["outcome"], digest(job), ["transition"])
+            args = dict(edits, transition=change["transition"],
+                        historyMetadata={"type": "squad", "extraData": {"reservation": tag}})
+            steps.append(dict(name="transition", args=args, target=final))
+        return dict(before=before, steps=steps)
+
+    def _tool(self, client, step):
+        if self.writer:
+            return None
+        tool = "transitionJiraIssue" if step["name"] == "transition" else "editJiraIssue"
         _check(isinstance(client.tools, dict) and tool in client.tools, "missing OAuth mutation tool")
         properties = client.tools[tool]["inputSchema"]["properties"]
-        _check(all(properties[name]["type"] == "object" for name in args)
+        args = step["args"]
+        _check(all(properties.get(name, {}).get("type") == "object" for name in args)
                and ("transition" not in args
                     or properties["transition"]["properties"]["id"]["type"] == "string"),
                "unsupported Jira field schema")
-        client.invoke(tool, cloudId=self.reader.cloud, issueIdOrKey=self.config["routes"][key]["id"],
-                      **args)
-        # Never retry this command or add a comment on a partial, stale or ambiguous edit.
-        self._issue(key, after_edit=(job["packet"]["intent"], before))
-        _check(self.authorize(deepcopy(job)) is True, "authorization changed after Jira edit")
+        return tool
+
+    def _send_step(self, client, key, step):
+        ident = self.config["routes"][key]["id"]
+        if self.writer:
+            _post(self.writer, ident, step["args"])
+        else:
+            client.invoke(self._tool(client, step), cloudId=self.reader.cloud,
+                          issueIdOrKey=ident, **step["args"])
+
+    def _permissions(self):
+        permissions = (self.writer or self.reader)._verify()
+        if self.writer:
+            _check(self.reader.cloud == self.writer.cloud and self.reader.auth != self.writer.auth,
+                   "unverified writer credential")
+        _check(permissions["ADD_COMMENTS"], "comment permission missing")
+        return permissions
+
+    def _history_page(self, key, cursor):
+        issue = self.config["routes"][key]["id"]
+        page = self.reader._api(f"issue/{issue}/changelog", startAt=cursor, maxResults=3)
+        _check(page["startAt"] == cursor and type(page["total"]) is int and page["total"] >= cursor
+               and isinstance(page["values"], list), "bad Jira changelog cursor")
+        return page
+
+    def _native_change(self, event, previous, step):
+        c = self.config
+        _check(event["author"]["accountId"] == c["agents"] and event["author"]["active"] is True
+               and _id(event["id"]) and _text(event["created"]), "unverified Jira edit author")
+        if "historyMetadata" in step["args"]:
+            _check(event.get("historyMetadata", {}).get("extraData") ==
+                   step["args"]["historyMetadata"]["extraData"], "wrong transition reservation")
+        expected = {}
+        for field, name in (("status", "status"), ("assignee", "assignee"), (c["field"], "owner")):
+            if field and previous[name] != step["target"][name]:
+                expected[field] = (previous[name], step["target"][name])
+        if previous["labels"] != step["target"]["labels"]:
+            expected["labels"] = (previous["labels"], step["target"]["labels"])
+        observed = {}
+        for item in event["items"]:
+            name = item["fieldId"]
+            _check(name not in observed, "duplicate change field")
+            if name == "labels":
+                observed[name] = (sorted(item["fromString"].split()), sorted(item["toString"].split()))
+            else:
+                observed[name] = (item["from"], item["to"])
+        _check(expected and observed == expected, "unverified Jira change set")
+
+    def _verify_step(self, job, plan, index):
+        key = job["outcome"]
+        cursor = plan["cursor"]
+        page = self._history_page(key, cursor)
+        rows = page["values"]
+        _check(page["total"] == cursor + index + 1 and len(rows) == index + 1
+               and page["isLast"] is True and len({r["id"] for r in rows}) == len(rows),
+               "missing or ambiguous Jira edit")
+        if index:
+            observed = self._events(job)
+            _check(observed["edit-receipt"] == observed["transition"]
+                   and observed["edit-receipt"]["evidence"] == digest(rows[:index]),
+                   "previous native edit changed")
+        previous = plan["before"]
+        for row, step in zip(rows, plan["steps"]):
+            self._native_change(row, previous, step)
+            previous = step["target"]
+        item, fields, _, _ = self._issue(key)
+        _check(item["authorized"] and key not in self.config["holds"] and item["dependencies_ready"]
+               and self._guard(fields) == previous and rows[-1]["created"] == fields["updated"]
+               and fields["updated"] != plan["updated"], "unexpected intermediate issue")
+        operation = "transition" if index + 1 < len(plan["steps"]) else "comment"
+        return dict(id=digest(job), operation=operation, native_id=rows[-1]["id"],
+                    evidence=digest(rows), source=item["source"], comment=digest(self._message(job)))
+
+    def comment_authorization(self, job):
+        """Return the verified next phase only until its first reservation."""
+        events = self._events(job)
+        for name in ("edit", "transition"):
+            proof = events.get(name + "-receipt")
+            if proof and proof["operation"] not in events:
+                return proof
+        return None
+
+    def _advance(self, client, job, events):
+        """Observe attempted steps. Only newly reserved effects cross the wire."""
+        key = job["outcome"]
+        plan = events["plan"]
+        for i, step in enumerate(plan["steps"]):
+            name = step["name"]
+            if i + 1 < len(plan["steps"]) and "transition" in events:
+                _check(name + "-receipt" in events, "missing edit receipt")
+                continue
+            proof = self._verify_step(job, plan, i)
+            if name + "-receipt" not in events:
+                events = self._events(job, name + "-receipt", proof)
+            _check(proof == self.comment_authorization(job), "altered native receipt")
+            action = proof["operation"]
+            permissions = self._permissions()
+            if action == "transition":
+                following = plan["steps"][i + 1]
+                self._tool(client, following)
+                item, fields, _, _ = self._issue(key)
+                intent = job["packet"]["intent"]
+                change = self._change(key, fields, intent["projection"], None, permissions)
+                _check(change["transition"] == following["args"]["transition"]
+                       and item["source"] == proof["source"], "transition changed")
+            _check(self.authorize(deepcopy(job)) is True
+                   and self.authorize_comment(deepcopy(job), deepcopy(proof)) is True,
+                   "missing independent continuation grant")
+            _check(self._verify_step(job, plan, i) == proof, "Jira state changed again")
+            events = self._events(job, action, proof)
+            _check(self.authorize(deepcopy(job)) is True, "writer revoked")
+            if action == "transition":
+                self._send_step(client, key, following)
+            else:
+                self._comment(client, job)
+
+    def _comment(self, client, job):
+        if self.writer:
+            ident = self.config["routes"][job["outcome"]]["id"]
+            _post(self.writer, ident, {"update": {"comment": [{"add": {"body": _body(self._message(job))}}]}})
+            return
+        client.invoke("addCommentToJiraIssue", cloudId=self.reader.cloud,
+                      issueIdOrKey=self.config["routes"][job["outcome"]]["id"],
+                      commentBody=json.dumps(_body(self._message(job))), contentFormat="adf")
+
+    def _split(self, client, job, change, fields):
+        plan = self._plan(job, change, fields)
+        if not plan["steps"]:
+            self._comment(client, job)
+            return
+        _check(self.ledger and self.authorize_comment, "split Jira delivery unavailable")
+        for step in plan["steps"]:
+            self._tool(client, step)
+        key = job["outcome"]
+        plan.update(cursor=self._history_page(key, 0)["total"], updated=fields["updated"])
+        self._permitted(job, self._issue(key)[0])
+        events = self._events(job, "plan", plan)  # also consumes the first step
+        first = plan["steps"][0]
+        _check(self.authorize(deepcopy(job)) is True, "writer revoked")
+        self._send_step(client, key, first)
+        self._advance(client, job, events)
+
+    def recover_comment(self, job):
+        """Supervisor-only continuation. Neither the initial edit nor a comment is retried."""
+        if not (self.authorize and self.authorize_comment and self.ledger):
+            return None
+        self._validate(job)
+        events = self._events(job)
+        if "plan" not in events or "comment" in events:
+            return None
+        _check(self.authorize(deepcopy(job)) is True, "Jira continuation revoked")
+        self.reader._verify()
+        if self.writer:
+            self._advance(None, job, events)
+        else:
+            with cloud._writer(self.config) as client:
+                self.reader._oauth(client)
+                self._advance(client, job, events)
+        return self.readback(job)
 
     def _permitted(self, job, item):
         _check(item["authorized"] and not item["held"] and item["dependencies_ready"]
@@ -405,23 +607,21 @@ class DeliveryJira:
                          and reply["revision"] == prior["candidate"]
                          and reply["decision"] in ("accept", "reject")]
             _check(decisions == ["accept"], "no unambiguous acceptance")
-        permissions = (self.writer or self.reader)._verify()
-        _check(permissions["ADD_COMMENTS"], "comment permission missing")
+        permissions = self._permissions()
         body = _body(self._message(job))
         change = self._change(key, fields, projection, body, permissions)
         ident = self.config["routes"][key]["id"]
         if self.writer:
-            _check(self.reader.cloud == self.writer.cloud and self.reader.auth != self.writer.auth,
-                   "unverified writer credential")
             self._permitted(job, self._issue(key)[0])
-            _post(self.writer, ident, change)
+            if change.get("split"):
+                self._split(None, job, change, fields)
+            else:
+                _post(self.writer, ident, change)
         else:
             with cloud._writer(self.config) as client:
                 self.reader._oauth(client)
                 self._permitted(job, self._issue(key)[0])
-                self._oauth_edit(client, job, change, fields)
-                client.invoke("addCommentToJiraIssue", cloudId=self.reader.cloud,
-                              issueIdOrKey=ident, commentBody=json.dumps(body), contentFormat="adf")
+                self._split(client, job, change, fields)
         return self.readback(job)
 
     def readback(self, job):
@@ -430,6 +630,9 @@ class DeliveryJira:
         item, _, marker, valid = self._issue(job["outcome"])
         if (not valid or not marker or marker["text"] != self._message(job)
                 or item["projection"] != intent["projection"]):
+            return None
+        phases = self._events(job)
+        if phases and "comment" not in phases:
             return None
         return dict(deepcopy(job), status="pass", native_id=marker["id"], evidence=digest(marker),
                     observed=dict(intent, projection=item["projection"]))

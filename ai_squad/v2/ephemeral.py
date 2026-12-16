@@ -249,11 +249,18 @@ class EphemeralWorker:
                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                          stderr=subprocess.DEVNULL)
                 threading.Thread(target=child.wait, daemon=True).start()
+            # The reservation is committed. Retry transient mailbox reads only,
+            # never the reservation, process start or native operation.
             while True:
-                receipt, live = self._read(job)
-                if receipt or not live or time.monotonic() >= deadline:
-                    return receipt
-                time.sleep(0.02)
+                try:
+                    receipt, live = self._read(job)
+                except sqlite3.OperationalError as exc:
+                    if str(exc) not in ("database is locked", "database is busy"):
+                        raise
+                else:
+                    if receipt or not live:
+                        return receipt
+                time.sleep(min(0.02, _left(deadline)))
         except _ERRORS:
             return None
 
@@ -382,7 +389,9 @@ def _serve(path, lease, binding, cfg, profile):
                     return
                 request = dict(job=json.loads(row[0]), binding=binding, native_id=row[1])
                 status = _exchange(path, proc, request, min(expires, row[2]))
-                if request["job"]["action"] == "retire" or step == 0 and status != "pass":
+                if request["job"]["action"] == "retire":
+                    return True  # _exchange atomically recorded the result and closed the lease.
+                if step == 0 and status != "pass":
                     return
         finally:
             if proc.returncode is None:
@@ -401,12 +410,14 @@ def _supervise(path, lease):
                             (lease,)).rowcount == 1)
         cfg = json.loads(db.execute("SELECT config FROM settings").fetchone()[0])
         binding = json.loads(db.execute("SELECT binding FROM leases WHERE id=?", (lease,)).fetchone()[0])
+    retired = False
     try:
         (profile,) = [p for p in cfg["profiles"] if p["principal"] == binding["principal"]]
-        _serve(path, lease, binding, cfg, profile)
+        retired = _serve(path, lease, binding, cfg, profile)
     finally:
-        with _database(path, write=True) as db:
-            db.execute("UPDATE leases SET live=0 WHERE id=?", (lease,))
+        if not retired:
+            with _database(path, write=True) as db:
+                db.execute("UPDATE leases SET live=0 WHERE id=?", (lease,))
 
 
 if __name__ == "__main__":

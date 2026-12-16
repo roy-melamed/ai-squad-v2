@@ -5,13 +5,14 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import re
 import sqlite3
 import stat
 import sys
 import time
 
-from . import service
+from . import delivery, service
 from .broker import run_cycle
 from .delivery import DeliveryLedger, scan_once
 from .delivery_jira import DeliveryJira
@@ -131,34 +132,162 @@ def _verify(state, binding):
     holds.update(job["outcome"] for job, receipt in previous
                  if not receipt or receipt["status"] not in ("pass", "fail"))
     if os.path.lexists(state / "last.json"):
-        holds.update(key for key, reason in private(state / "last.json").items()
-                     if reason in ("held", "restricted operation", "readback only", "human decision"))
+        for key, reason in private(state / "last.json").items():
+            if reason in ("held", "restricted operation", "readback only", "human decision"):
+                holds.add(key)
+            if reason in ("awaiting new evidence", "already reserved"):
+                require(key in jira["holds"] or not jira["routes"].get(key, {}).get("authorized"),
+                        "previous trigger remains unavailable")
     require(digest(previous) == binding["predecessor"] and prior == binding.get("history")
             and holds <= set(jira["holds"]), "previous delivery or hold changed")
 
 
-def shadow(state, binding):
-    """No writer locks, authorizations, worker sessions, posts or new journals."""
+class _Preview(delivery._Cycle):
+    """Run the engine on private copies. The effect boundary only records intents."""
+
+    def __init__(self, binding, observed_at, rows, db):
+        self.project = binding["engine"]["project"]
+        self.rows = lambda: rows
+        self.operations, self.reservations = {}, {}
+        self.started = False
+        self.db = db
+        self.selector = SimpleNamespace(config=binding["worker"])
+        delivery._config(binding["engine"], self)
+        report = dict(errors=[], held=[], overdue=[], outcomes={})
+        super().__init__(binding["engine"], self, self, self, None, observed_at, report)
+
+    def reserve(self, job):
+        # _Cycle._record keeps freeze and decision entries in the in-memory job map.
+        return job["id"] not in self.jobs
+
+    def provision(self, job):
+        raise RuntimeError("no shadow delivery")
+
+    retire = provision
+
+    def discover(self, project, repository):
+        return []  # No live sessions are admitted to a cutover comparison.
+
+    def available(self, project, repository, phase, exclude):
+        if self.started:
+            return False
+        self.profile = EphemeralWorker._profile(self.selector, self.db, phase, exclude)
+        return self.profile is not None
+
+    def _intent(self, job, disposition):
+        key, packet = job["outcome"], job["packet"]
+        worker = job["worker"]
+        if disposition == "reserve" and job["action"] == "provision":
+            self.started = True
+            worker = self.profile["worker"]
+        op = dict(action=job["action"], phase=packet.get("phase"), worker=worker,
+                  revision=job["revision"], disposition=disposition)
+        self.operations.setdefault(key, []).append(op)
+        self.reservations.setdefault(key, []).append(dict(id=job["id"], packet=digest(packet)))
+
+    def readback(self, job):
+        self._intent(job, "readback")
+        return None
+
+    def _effect(self, job, invoke, *, preflight=None):
+        if job["id"] not in self.jobs:
+            require(preflight is None, "cannot preview an unverified integration")
+            self._intent(job, "reserve")
+
+
+def _inventory(state, binding):
+    previous = _rows(state, state.name)
+    keys = {job["outcome"] for job, _ in previous} | set(binding["holds"])
+    current = _folder(state, binding)
+    if os.path.lexists(current):
+        keys.update(job["outcome"] for job, _ in _rows(current, state.name))
+    if os.path.lexists(state / "last.json"):
+        keys.update(private(state / "last.json"))
+    queue = Path(binding["queue"]).resolve(strict=True)
+    with closing(sqlite3.connect(queue.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='revisions'").fetchone():
+            keys.update(key for key, in db.execute("SELECT item FROM revisions"))
+    return keys
+
+
+def propose(state, binding, observed_at):
+    """Compute initial decisions at a fixed observation time. Never export these as predecessor evidence."""
+    require(type(observed_at) is int and observed_at >= 0, "invalid observation time")
     _verify(state, binding)
     GitHubIntegration(binding["github"])
-    profiles = binding["worker"]["profiles"]
-    require(all(service.file_hash(p["executable"]) == p["sha256"] for p in profiles),
-            "changed worker")
-    page = DeliveryJira(binding["jira"]).read()
+    require(all(service.file_hash(p["executable"]) == p["sha256"]
+                for p in binding["worker"]["profiles"]), "changed worker")
+    folder = _folder(state, binding)
+    rows = []
+    if os.path.lexists(folder):
+        _private(folder, stat.S_ISDIR)
+        rows = _rows(folder, state.name)
+        require(not _live(folder) and all(
+            job["packet"]["generation"] == binding["engine"]["generation"] for job, _ in rows
+        ), "active or foreign generation requires reconciliation")
+    tracker = DeliveryJira(binding["jira"])
+    page = tracker.read()
+    engine = binding["engine"]
+    outcomes = delivery._snapshot(page, engine)
+    require(set(outcomes) == set(binding["jira"]["routes"]) and page["watermark"] == digest(page["outcomes"]),
+            "incomplete observation")
+    archived = binding.get("archived_holds", [])
+    require(isinstance(archived, list) and len(archived) == len(set(archived))
+            and set(archived) <= set(binding["holds"]) - outcomes.keys(), "invalid archived holds")
+    items = {}
+    for key, item in outcomes.items():
+        other, fields, _, _ = tracker._issue(key)
+        require(digest(other) == digest(item), "observation changed")
+        items[key] = dict(observation=digest(item), status=fields["status"]["id"],
+                          owner=tracker.reader._owner(fields), assignee=tracker.reader._account(fields["assignee"]))
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE leases(principal, live)")
+        preview = _Preview(binding, observed_at, rows, db)
+        preview.run(outcomes)
+    require(not preview.report["errors"], "unable to plan delivery")
+    for key, item in items.items():
+        view = preview.report["outcomes"][key]
+        item["decision"] = dict(state=view["state"], owner=view["owner"], candidate=view["candidate"],
+                                next_action=view["next_action"], operations=preview.operations.get(key, []))
     _verify(state, binding)
-    decisions = {}
-    for item in page["outcomes"]:
-        held = item["held"] or not item["authorized"] or not item["dependencies_ready"]
-        decisions[item["id"]] = "held" if held else "decision" if item["question"] else "assess"
-    expected = binding.get("comparison", {})
-    differences = {key: [expected.get(key), decisions.get(key)] for key in expected.keys() | decisions.keys()
-                   if key in expected and expected[key] != decisions.get(key)}
-    if "comparison" in binding:
-        differences.update({key: [None, decisions[key]] for key in decisions.keys() - expected.keys()})
+    require(rows == (_rows(folder, state.name) if os.path.lexists(folder) else []),
+            "delivery journal changed during comparison")
+    return dict(project=state.name, repository=engine["repository"], generation=engine["generation"],
+                checkpoint=binding["checkpoint"], predecessor=binding["predecessor"],
+                observed_at=observed_at, watermark=page["watermark"], items=items,
+                archived_holds=sorted(archived), reservations=preview.reservations)
+
+
+def shadow(state, binding):
+    """Compare every prior ticket, including keys dropped from the routing table."""
+    _verify(state, binding)
+    source = binding.get("comparison")
+    require(isinstance(source, dict) and isinstance(source.get("items"), dict)
+            and source["items"], "missing predecessor decisions")
+    proposed = propose(state, binding, source["observed_at"])
+    prior, current = source["items"], proposed["items"]
+    archived = set(proposed["archived_holds"])
+    required = (_inventory(state, binding) | current.keys() | prior.keys()) - archived
+    differences = {}
+    for key in sorted(required):
+        if key not in current or key not in prior:
+            differences[key] = ["missing route" if key not in current else "missing predecessor"]
+        elif not isinstance(prior[key], dict) or prior[key].keys() != current[key].keys():
+            differences[key] = ["invalid predecessor fields"]
+        elif digest(prior[key]) != digest(current[key]):
+            differences[key] = [field for field in current[key]
+                                if digest(prior[key][field]) != digest(current[key][field])]
+    mismatch = [k for k, value in proposed.items() if k not in ("items", "reservations")
+                and digest(source.get(k)) != digest(value)]
+    if proposed["watermark"] != binding["watermark"]:
+        mismatch.append("registry watermark")
+    if source.keys() != proposed.keys() - {"reservations"}:
+        mismatch.append("invalid predecessor export fields")
+    if prior.keys() & archived:
+        mismatch.append("archived ticket in active export")
     return dict(project=state.name, binding=digest(binding), package=service.package_id(),
-                watermark=page["watermark"], decisions=decisions, differences=differences,
-                matches=page["complete"] is True and page["watermark"] == binding["watermark"]
-                and not differences)
+                watermark=proposed["watermark"], proposed=proposed, differences=differences,
+                compared=len(required), mismatch=mismatch, matches=not differences and not mismatch)
 
 
 def _grant(state, binding, registry, document):
@@ -263,13 +392,28 @@ def _scan(registry, document, project, slots):
 
         worker = _Workers(folder, binding["worker"], existing=True)
         worker.started, worker.permitted, worker.room = False, permitted, room
-        tracker = DeliveryJira(binding["jira"], authorize=permitted)
+        def follow_on(job, evidence):
+            return (job["action"] == "project" and evidence["id"] == digest(job)
+                    and evidence["operation"] in ("transition", "comment")
+                    and evidence == tracker.comment_authorization(job) and permitted(job))
+
+        tracker = DeliveryJira(binding["jira"], authorize=permitted, ledger=ledger,
+                               authorize_comment=follow_on)
+        recovery_errors = 0
+        for job in ledger.pending():
+            if job["action"] == "project":
+                try:
+                    tracker.recover_comment(job)
+                except Exception:
+                    # The original reservation remains unknown until independent readback.
+                    recovery_errors += 1
         checks = _Checks(binding, ledger, fence)
         report = scan_once(engine, ledger, tracker, worker, checks, time.time)
         # Only new workers consume broker slots. Never emit ticket or worker text.
         return dict(project=project, sent=worker.started, watermark=report["watermark"],
                     reservations=len(report["sent"]), reconciled=len(report["reconciled"]),
-                    holds=len(report["held"]), errors=len(report["errors"]), gates=checks.diagnostics,
+                    holds=len(report["held"]), errors=len(report["errors"]) + recovery_errors,
+                    gates=checks.diagnostics,
                     states={k: v["state"] for k, v in report["outcomes"].items()})
 
 

@@ -107,7 +107,12 @@ def _materialize(cfg, job, writable):
     _git(target, "fetch", "--no-tags", "--no-recurse-submodules", str(source), revision)
     _git(target, "checkout", "--quiet", "--detach", revision)
     _git(target, "remote", "add", "origin", f'https://github.com/{cfg["repository"]}.git')
-    if not writable:
+    if writable:
+        # Fresh copies have no user configuration. Attribute local commits
+        # to this reservation without inheriting a human or global identity.
+        _git(target, "config", "--local", "user.name", "Local repair worker")
+        _git(target, "config", "--local", "user.email", f'repair-{target.name[:16]}@workers.invalid')
+    else:
         for entry in chain((target,), target.rglob("*")):
             _require(not entry.is_symlink())
             entry.chmod(entry.stat().st_mode & ~0o222)
@@ -184,7 +189,13 @@ def _turn(events, cfg, request):
         _require(not item.get("error") and item.get("status") != "failed")
         if kind == "item.completed" and item["type"] == "agent_message":
             _require(result is None)
+            if codex:
+                _require(item.get("phase") in ("commentary", "final_answer")
+                         and isinstance(item.get("text"), str) and not item.get("refusal"))
+                if item["phase"] == "commentary":
+                    continue
             result = json.loads(item["text"], object_pairs_hook=_unique)
+            _require(isinstance(result, dict))
     raise ValueError("incomplete command")
 
 
@@ -198,8 +209,9 @@ def _invoke(cfg, pin, root, request):
         env["CODEX_HOME"] = str(_directory(cfg["codex_home"]))
         schema = Path.cwd() / "schema.json"
         schema.write_text(_encode(_SCHEMA))
-        args = [args[0], "exec", "--json", "--ephemeral", "--cd", str(root), "--sandbox",
-                "workspace-write" if writable else "read-only", "--output-schema", str(schema), "-"]
+        args = [args[0], "exec", "--json", "--ephemeral", "--ignore-user-config",
+                "--cd", str(root), "--sandbox", "workspace-write" if writable else "read-only",
+                "--output-schema", str(schema), "-"]
         prompt = _PROMPT + prompt
     else:
         _require(cfg["kind"] == "jsonl" and all(arg in ("run", "--json", "-") for arg in args[1:]))

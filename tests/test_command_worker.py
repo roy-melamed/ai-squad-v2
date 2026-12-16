@@ -3,13 +3,15 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
 import unittest
+from unittest.mock import patch
 
-from ai_squad.v2.command_worker import _checkout, _materialize, _settle
+from ai_squad.v2.command_worker import _checkout, _materialize, _settle, _turn
 from ai_squad.v2.ephemeral import EphemeralWorker
 
 
@@ -19,10 +21,11 @@ from pathlib import Path
 job = json.loads(sys.stdin.readlines()[-1])
 if kind == "codex":
     args = sys.argv[1:]
-    assert args[:7] == ["exec", "--json", "--ephemeral", "--cd", str(Path.cwd()),
-                        "--sandbox", "read-only"]
-    assert args[7] == "--output-schema" and args[9] == "-"
-    assert json.loads(Path(args[8]).read_text())["additionalProperties"] is False
+    sandbox = "workspace-write" if job["action"] == "repair" else "read-only"
+    assert args[:9] == ["exec", "--json", "--ephemeral", "--ignore-user-config", "--cd",
+                        str(Path.cwd()), "--sandbox", sandbox, "--output-schema"]
+    assert args[10:] == ["-"]
+    assert json.loads(Path(args[9]).read_text())["additionalProperties"] is False
     assert Path(os.environ["CODEX_HOME"]).is_dir()
 else:
     assert sys.argv[1:] == ["run", "--json"]
@@ -34,12 +37,15 @@ candidate = None
 if job["action"] == "repair":
     Path("result").write_text("done")
     subprocess.run(["git", "add", "result"], check=True)
-    subprocess.run(["git", "-c", "user.name=worker", "-c", "user.email=worker@example.invalid",
-                    "commit", "-qm", "fixture"], check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], check=True)
     candidate = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
 result = dict(id=job["id"], revision=job["revision"], status=verdict,
               evidence="fixture-evidence", candidate=candidate)
-emit("item.completed", item=dict(type="agent_message", text=json.dumps(result)))
+message = dict(type="agent_message", text=json.dumps(result))
+if kind == "codex":
+    emit("item.completed", item=dict(type="agent_message", phase="commentary", text="Checking."))
+    message["phase"] = "final_answer"
+emit("item.completed", item=message)
 emit("turn.completed")
 sys.exit(exit_status)
 """
@@ -126,8 +132,14 @@ main({str(config)!r}, {digest(config)!r})
             time.sleep(0.01)
             result = self.worker.readback(job)
         if result and result["status"] != "received":
-            receipt = self.worker.retire(self.job("retire", binding))
+            retirement = self.job("retire", binding)
+            reply = self.worker.retire(retirement)
+            # A lost response must be reconciled from the original reservation.
+            receipt = self.worker.readback(retirement)
+            self.assertIsNotNone(receipt, "missing durable retirement receipt")
             self.assertEqual(receipt["status"], "pass")
+            if reply is not None:
+                self.assertEqual(reply, receipt)
         return result
 
     def test_codex_profile_executes_only_the_scripted_cli(self):
@@ -138,6 +150,28 @@ main({str(config)!r}, {digest(config)!r})
         self.assertIn("thread-123", output.read_text())
         self.assertEqual(output.stat().st_mode & 0o077, 0)
 
+    def test_codex_final_refusal_is_preserved_after_commentary(self):
+        self.setup_worker(kind="codex", verdict="refused")
+        self.assertEqual(self.execute()["status"], "refused")
+
+    def test_codex_requires_exactly_one_explicit_final(self):
+        commentary = dict(type="agent_message", phase="commentary", text='{"status":"pass"}')
+        final = dict(commentary, phase="final_answer")
+        cases = [
+            [commentary], [dict(final, phase="other"), final], [final, final],
+            [dict(type="agent_message", text="{}")], [final, commentary],
+            [dict(final, refusal="denied")], [dict(final, text="null"), final],
+        ]
+        cfg = dict(kind="codex", sessions=str(self.root))
+        request = dict(job=dict(id="test"), binding=dict(session="lease"))
+        for index, messages in enumerate(cases):
+            events = [dict(type="thread.started", thread_id=str(index)), dict(type="turn.started")]
+            events.extend(dict(type="item.completed", item=item) for item in messages)
+            events.append(dict(type="turn.completed"))
+            with self.subTest(index=index), patch("ai_squad.v2.command_worker._emit"):
+                with self.assertRaises(ValueError):
+                    _turn(iter(events), cfg, request)
+
     def test_command_repair_matches_real_commit(self):
         self.setup_worker(action="repair")
         receipt = self.execute()
@@ -145,12 +179,39 @@ main({str(config)!r}, {digest(config)!r})
         self.assertEqual(receipt["candidate"], self.git("rev-parse", "HEAD"))
         self.assertNotEqual(receipt["candidate"], self.base)
 
+    def test_retirement_commit_survives_a_busy_read_and_lost_reply(self):
+        self.setup_worker(action="repair")
+        read = self.worker._read
+        retire = self.worker.retire
+        interrupted = []
+
+        def busy_once(job):
+            result, live = read(job)
+            if job["action"] == "retire" and result and not interrupted:
+                interrupted.append(result)
+                raise sqlite3.OperationalError("database is locked")
+            return result, live
+
+        def lose_reply(job):
+            reply = retire(job)
+            self.assertEqual([reply], interrupted)
+            return None
+
+        with patch.object(self.worker, "_read", side_effect=busy_once), \
+                patch.object(self.worker, "retire", side_effect=lose_reply) as sends:
+            self.assertEqual(self.execute()["status"], "pass")
+            sends.assert_called_once()
+
     def test_offline_repair_supplies_a_separate_read_only_checkout_for_review(self):
         self.setup_worker(action="repair", offline=True)
         receipt = self.execute()
         self.assertEqual(receipt["status"], "pass")
         self.assertEqual(self.base, self.git("rev-parse", "HEAD"))
         self.assertFalse((self.checkout / "result").exists())
+        self.assertEqual(self.git("config", "user.name"), "fixture")
+        repair = self.root / "copies" / self.provision
+        author = self.git("-C", str(repair), "show", "-s", "--format=%cn <%ce>")
+        self.assertEqual(author, f"Local repair worker <repair-{self.provision[:16]}@workers.invalid>")
         review = dict(self.job("provision"), id="b" * 64, revision=receipt["candidate"])
         review["packet"].update(phase="review", references=[])
         with self.assertRaises(ValueError):

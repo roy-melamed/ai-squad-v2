@@ -99,6 +99,17 @@ for line in sys.stdin:
                             queue=str(queue), checkpoint=runner.inspect_queue(queue)["checkpoint"],
                             predecessor=service.digest([]), holds=[],
                             watermark=DeliveryJira(jira).read()["watermark"])
+        item = DeliveryJira(jira).read()["outcomes"][0]
+        prior = dict(observation=service.digest(item), status="20", owner="worker", assignee="agents",
+                     decision=dict(state="open", owner="worker", candidate=git_fixture.BASE,
+                                   next_action="assess", operations=[
+                         dict(action="provision", phase="assess", worker="worker",
+                              revision=git_fixture.BASE, disposition="reserve"),
+                         dict(action="project", phase=None, worker="tracker",
+                              revision=git_fixture.BASE, disposition="reserve")]))
+        self.binding["comparison"] = dict(keys, observed_at=100, archived_holds=[],
+                                          watermark=self.binding["watermark"], items={"ABC-1": prior},
+                                          checkpoint=self.binding["checkpoint"], predecessor=service.digest([]))
         self.registry = self.root / "registry.json"
         self.document = dict(capacity=1, projects={"ABC": self.binding})
         write(self.registry, self.document)
@@ -136,6 +147,69 @@ for line in sys.stdin:
         self.assertEqual(set(self.root.rglob("*")), before)
         self.assertEqual(self.jira.posts, [])
 
+    def test_shadow_needs_independent_complete_matching_decisions(self):
+        with patch.dict(self.binding, comparison={}):
+            with self.assertRaises(ValueError):
+                runner.shadow(self.state, self.binding)
+        source = self.binding["comparison"]
+        item = source["items"]["ABC-1"]
+        for row, key, value in [
+            (source, "watermark", "old"), (item, "observation", "old"), (item, "status", "21"),
+            (item, "owner", "other"), (item["decision"], "candidate", "other"),
+            (item["decision"]["operations"][0], "phase", "repair"),
+            (item["decision"]["operations"][0], "disposition", "readback"),
+            (item["decision"]["operations"][0], "worker", "other"),
+        ]:
+            with self.subTest(key=key), patch.dict(row, {key: value}):
+                self.assertFalse(runner.shadow(self.state, self.binding)["matches"])
+        self.assertFalse(self.jira.posts)
+
+    def test_shadow_omissions_and_archived_holds_do_not_expand_scope(self):
+        source = self.binding["comparison"]
+        write(self.state / "last.json", {"ABC-2": "awaiting new evidence"})
+        result = runner.shadow(self.state, self.binding)
+        self.assertEqual(result["compared"], 2)
+        self.assertEqual(result["differences"], {"ABC-2": ["missing route"]})
+        self.binding["holds"] = self.binding["jira"]["holds"] = ["ABC-2"]
+        self.binding["archived_holds"] = source["archived_holds"] = ["ABC-2"]
+        self.assertTrue(runner.shadow(self.state, self.binding)["matches"])
+        source["items"]["ABC-3"] = {}
+        result = runner.shadow(self.state, self.binding)
+        self.assertFalse(result["matches"])
+        self.assertIn("ABC-3", result["differences"])
+        self.assertEqual(self.jira.posts, [])
+
+    def test_shadow_uses_engine_and_preserves_existing_reservations(self):
+        with patch.object(runner._Preview, "_start_work", autospec=True,
+                          return_value="worker capacity unavailable") as plan:
+            result = runner.shadow(self.state, self.binding)
+            self.assertTrue(plan.called)
+            self.assertFalse(result["matches"])
+        self.prepare()
+        ledger = runner.DeliveryLedger(self.folder, "ABC", existing=True)
+        pending = dict(project="ABC", id="unresolved", action="project", outcome="ABC-1",
+                       criterion="test", revision=git_fixture.BASE, worker="tracker",
+                       packet=dict(generation="a"*64, repository="org/repo", input_revision=git_fixture.BASE))
+        self.assertTrue(ledger.reserve(pending))
+        before = ledger.path.read_bytes()
+        with (patch.object(DeliveryJira, "apply", side_effect=AssertionError),
+              patch.object(runner.EphemeralWorker, "provision", side_effect=AssertionError)):
+            result = runner.shadow(self.state, self.binding)
+        self.assertFalse(result["matches"])
+        op, = result["proposed"]["items"]["ABC-1"]["decision"]["operations"]
+        self.assertEqual(op["disposition"], "readback")
+        self.assertEqual(before, ledger.path.read_bytes())
+        self.assertEqual(self.jira.posts, [])
+
+    def test_shadow_route_without_authority_cannot_propose_effects(self):
+        write(self.state / "last.json", {"ABC-1": "awaiting new evidence"})
+        with self.assertRaises(ValueError):
+            runner.propose(self.state, self.binding, 100)
+        self.binding["jira"]["routes"]["ABC-1"]["authorized"] = False
+        result = runner.propose(self.state, self.binding, 100)
+        self.assertEqual(result["items"]["ABC-1"]["decision"]["operations"], [])
+        self.assertEqual(result["items"]["ABC-1"]["decision"]["state"], "held")
+
     def test_delivery_supervisor_restart_full_loop_and_protected_acceptance(self):
         self.prepare()
         self.jira.lost = True
@@ -154,6 +228,39 @@ for line in sys.stdin:
         self.assertEqual(len({json.dumps(body) for body in self.jira.posts}), len(self.jira.posts))
         self.assertEqual(self.run_mode()["reports"]["ABC"]["reservations"], 0)
         self.assertEqual(runner._live(self.folder), 0)
+
+    def test_supervisor_reconciles_split_edit_before_fenced_transition_and_comment(self):
+        self.jira.oauth()
+        self.jira.empty_screen = True
+        self.jira.lost = True
+        jira = self.binding["jira"]
+        del jira["write_credential"]
+        jira["routes"]["ABC-1"]["question"] = jira_fixture.QUESTION
+        page = DeliveryJira(jira).read()
+        prior = self.binding["comparison"]
+        prior["watermark"] = self.binding["watermark"] = page["watermark"]
+        item = prior["items"]["ABC-1"]
+        item["observation"] = service.digest(page["outcomes"][0])
+        item["decision"].update(state="decision", owner="owner", next_action="human reply")
+        item["decision"]["operations"].pop(0)
+        write(self.registry, self.document)
+        self.grant["binding"] = service.digest(self.binding)
+        self.assertTrue(self.run_mode("shadow")["ABC"]["matches"])
+        self.prepare()
+        self.run_mode(expected=1)
+        self.assertEqual(len(self.jira.posts), 1)
+        self.assertIn("fields", self.jira.posts[0])
+        self.jira.lost = False
+        self.exclusive = False
+        self.run_mode(expected=1)
+        self.assertEqual(len(self.jira.posts), 1)
+        self.exclusive = True
+        report = self.run_mode()["reports"]["ABC"]
+        self.assertEqual(report["reconciled"], 1)
+        self.assertIn("transition", self.jira.posts[1])
+        self.assertIn("commentBody", self.jira.posts[2])
+        self.assertEqual(self.run_mode()["reports"]["ABC"]["reservations"], 0)
+        self.assertEqual(len(self.jira.posts), 3)
 
     def test_revocation_after_reservation_never_launches_or_retries(self):
         self.prepare()

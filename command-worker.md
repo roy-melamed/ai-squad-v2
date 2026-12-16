@@ -108,7 +108,11 @@ source from concurrent changes. Each job must match the full commit SHA.
   fetches only the requested local commit into a new empty repository and
   checks it out detached. No remote is contacted. Read-only phases remove
   write permissions throughout the copy. Repair gets its own writable copy.
-  A successful repair must leave a clean, changed, single-parent child commit.
+  Only a new writable offline copy receives a repository-local Git identity,
+  `Local repair worker` with `repair-<first 16 provision ID digits>@workers.invalid`.
+  This allows local commits without borrowing anyone's global identity. It
+  grants no authority and provides no proof of reviewer identity. The worker
+  must still create a clean, changed, single-parent child commit.
   A later phase in the same scope can copy that candidate from the recorded
   repair checkout if its references include the repair evidence. For a
   distinct frozen integration commit, first supply the verified integrated
@@ -149,8 +153,15 @@ absolute executable in `argv`, and set `codex_home` to a verified private
 credential directory. The wrapper runs the following argument pattern.
 
 ```text
-codex exec --json --ephemeral --cd <checkout> --sandbox read-only --output-schema <schema> -
+codex exec --json --ephemeral --ignore-user-config --cd <checkout> --sandbox read-only --output-schema <schema> -
 ```
+
+The Codex command skips the user configuration file, including connectors
+configured there. The credential home and deployment sandbox still need
+independent verification. For completed agent messages the Codex parser
+ignores only explicit `commentary` before the single required `final_answer`.
+A missing or unknown phase, a second final answer or an incomplete turn
+leaves the job unresolved. A structured final refusal remains a refusal.
 
 Repair uses `workspace-write`. If local policy prevents a commit, leave the
 work held. Never relax the sandbox to complete a repair. The wrapper passes

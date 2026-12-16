@@ -35,19 +35,55 @@ owner-only files (0600). Its JSON object contains a positive integer
   generations pin `history` to the digest returned by
   `delivery_service.history(state, binding)` and retain all its holds. Earlier
   delivery attempts and decisions remain ineligible for replay.
-* An optional `comparison` maps every routed issue key to its independently
-  normalized initial disposition (`assess`, `decision` or `held`). Supply it for
-  the paired initial comparison. Without it `matches` checks the snapshot and
-  journal pins only. Shadow does not simulate or settle missing evidence.
+* `comparison` is the independently recorded predecessor decision set described
+  below. If an archived ticket cannot be queried, explicitly list its key in
+  both `archived_holds` and `holds` and leave it out of the routes. Carry its
+  original decision and evidence in the operator archive.
 
 ## Comparison and operation
 
 Run `python3 -B -m ai_squad.v2.delivery_service shadow /absolute/registry.json`
-to compare the approved scope, journals and Jira observations without initializing
-a writer, starting a worker or posting a change. Explain every difference.
-Separately inspect native approvals, prior deliveries, immutable candidates,
-permissions, branch policy and CI. The initial shadow classifications address
-new generations only. They cannot reconstruct a previously running delivery.
+to compare the approved scope, journals and Jira observations. The command
+requires a complete predecessor capture. It reports missing routes, missing
+prior decisions, changed observations and different proposals. It returns a
+nonzero exit on a discrepancy or an unavailable capture. It queries only
+configured Jira routes and their declared prerequisites. Keys in prior
+reservations, the old monitor's revision inventory, holds and the previous
+status report still count when a route was removed. An archived hold stays
+in a separate list and cannot become an active route. An awaiting or
+previously reserved trigger must remain held or outside delivery authority.
+
+For a read-only candidate manifest at a specific instant, call
+`delivery_service.propose(state, binding, observed_at)` with the project
+directory as a Path and integer Unix seconds from the paired observation.
+The delivery engine runs its normal evaluation with in-memory records. It
+captures proposed operations before transport and records unresolved work
+as readback. It never assumes a receipt, starts a worker, writes to Jira,
+invokes recovery mutations or creates a journal. This comparison covers
+one project's initial turn with a broker slot and no active leases.
+Separately verify shared capacity, permissions, branch protection and CI.
+
+Collect the predecessor's decisions independently at that same observation.
+Store the following exact fields in `binding.comparison`.
+
+* `project`, `repository`, `generation`, `checkpoint`, `predecessor`,
+  `watermark`, `observed_at` and sorted `archived_holds` (empty list if none).
+* `items` is a nonempty map by issue key. Each entry contains `observation`
+  (dispatch.digest of the normalized DeliveryJira outcome including its source
+  digest), `status` (native Jira status ID), `owner` (observed role),
+  `assignee` (account classification) and `decision`. The source digest binds
+  issue fields, configured route and comment history. The reader checks
+  native ownership separately from any proposed worker assignment.
+* `decision` contains `state`, `owner`, `candidate`, `next_action` and the
+  ordered `operations` list. Each operation has `action`, `phase` (null when
+  absent), `worker`, `revision` and `disposition` (`reserve` or `readback`).
+  Record an empty list when no effect was proposed. Preserve differences
+  between the two workflows and explain them individually before cutover.
+
+The proposal's separate `reservations` field contains candidate reservation
+IDs and packet digests for audit. A predecessor export cannot include that
+field. Never derive prior decisions from the proposal. The independent
+interlock verifies provenance and the reviewed comparison evidence.
 
 Under exclusive ownership, after inhibiting the predecessor and verifying the
 final comparison, the operator may call `delivery_service.initialize(state, binding)`
@@ -73,7 +109,12 @@ it at admission and again at effect boundaries. Never install a fixture verifier
 With fresh authority the same command accepts `once` for one writable cycle or
 `serve` for 30-second polling. Both acquire the same `supervisor.lock` and
 per-project `writer.lock` as the previous process. Reservation and readback
-survive restarts. The broker rotates admissions and drains readbacks at full
+survive restarts. Before a writable scan the supervisor inspects pending Jira
+operations. A split OAuth edit can continue only after the exact native
+changelog and durable phase receipt agree, the parent reservation is still
+pending and the exclusive grant is reverified. Each missing transition or
+comment needs its own reservation. An attempted effect stays readback-only.
+The broker rotates admissions and drains readbacks at full
 capacity. A project may start at most one new lease per cycle. An unreadable
 lease journal reserves its configured quota until reconciled. A root, project
 or generation `stop` file inhibits delivery. For rollback stop new delivery,

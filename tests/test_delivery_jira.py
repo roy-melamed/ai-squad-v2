@@ -7,7 +7,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from ai_squad.v2 import cloud, delivery_jira as jira
 from ai_squad.v2.delivery import DeliveryLedger, scan_once
@@ -40,7 +40,11 @@ class DeliveryJiraTests(unittest.TestCase):
                            states=dict(open="20", decision="21", active="23", acceptance="22",
                                        held="20", investigation="20"), human_only=["24"],
                            transitions={"20": {"21": "30", "22": "31", "23": "32"}, "21": {"20": "33"}})
-        self.done = False
+        self.done = self.empty_screen = False
+        self.ledger = None
+        self.changes = []
+        self.grants = []
+        self.comment_loss = self.before_comment = False
         self.fields = dict(project=PROJECT, status=self.stage("20"), assignee=self.user("robot"),
                            customfield_18={"id": "1"}, labels=[], issuelinks=[], updated="initial",
                            summary="Example", description=None)
@@ -54,7 +58,12 @@ class DeliveryJiraTests(unittest.TestCase):
         self.client = self.tracker()
 
     def tracker(self):
-        return jira.DeliveryJira(self.config, authorize=lambda job: job["id"] == "op")
+        def grant(job, proof):
+            self.grants.append(deepcopy(proof))
+            return proof == tracker.comment_authorization(job)
+        tracker = jira.DeliveryJira(self.config, authorize=lambda job: job["id"] == "op",
+                                    ledger=self.ledger, authorize_comment=grant)
+        return tracker
 
     def user(self, account):
         return {"accountId": account, "active": True}
@@ -81,11 +90,16 @@ class DeliveryJiraTests(unittest.TestCase):
             return dict(id="101", key="ABC-1", fields=deepcopy(self.fields))
         if route == "issue/101/comment":
             return dict(startAt=0, total=len(self.history), comments=deepcopy(self.history))
+        if route == "issue/101/changelog":
+            args = parse_qs(urlsplit(path).query)
+            start = int(args["startAt"][0])
+            return dict(startAt=start, total=len(self.changes), values=deepcopy(self.changes[start:]),
+                        isLast=True)
         if route == "issue/101/transitions":
             if self.drift:
                 self.fields["updated"] = "changed"
             return {"transitions": [dict(id=ident, to=self.stage(status),
-                                         fields={"assignee": {}, "customfield_18": {}, "labels": {}})
+                                         fields={} if self.empty_screen else {"assignee": {}, "customfield_18": {}, "labels": {}})
                                     for status, ident in self.config["transitions"][
                                         self.fields["status"]["id"]].items()]}
         if route == "user":
@@ -101,6 +115,7 @@ class DeliveryJiraTests(unittest.TestCase):
         self.assertNotEqual(headers["Authorization"], self.client.reader.auth)
         change = json.loads(body)
         self.posts.append(change)
+        before = deepcopy(self.fields)
         if method == "POST":
             self.assertTrue(path.endswith("/issue/101/transitions"))
             transitions = self.config["transitions"][self.fields["status"]["id"]]
@@ -112,12 +127,28 @@ class DeliveryJiraTests(unittest.TestCase):
         if not self.partial:
             self.fields.update(change.get("fields", {}))
             self.fields["assignee"]["active"] = True
-            for op in change["update"].get("labels", []):
+            for op in change.get("update", {}).get("labels", []):
                 if "remove" in op:
                     self.fields["labels"].remove(op["remove"])
                 else:
                     self.fields["labels"].append(op["add"])
-        self.comment("robot", change["update"]["comment"][0]["add"]["body"])
+        if "comment" in change.get("update", {}):
+            self.comment("robot", change["update"]["comment"][0]["add"]["body"])
+        else:
+            self.changelog(before, change)
+
+    def changelog(self, before, args):
+        self.fields["updated"] = "edited-" + str(len(self.changes))
+        items = []
+        for field, ident in (("assignee", "accountId"), ("status", "id"), ("customfield_18", "id")):
+            if before[field][ident] != self.fields[field][ident]:
+                items.append({"fieldId": field, "from": before[field][ident], "to": self.fields[field][ident]})
+        if before["labels"] != self.fields["labels"]:
+            items.append(dict(fieldId="labels", fromString=" ".join(before["labels"]),
+                              toString=" ".join(self.fields["labels"])))
+        self.changes.append(dict(id=str(1000 + len(self.changes)), created=self.fields["updated"],
+                                 author=self.user("robot"), items=items,
+                                 historyMetadata=deepcopy(args.get("historyMetadata"))))
 
     def getresponse(self):
         if self.lost:
@@ -141,18 +172,19 @@ class DeliveryJiraTests(unittest.TestCase):
             self.assertEqual(args["cloudId"], CLOUD)
             self.assertNotIn("comment", args.get("update", {}))
             self.posts.append(args)
+            before = deepcopy(self.fields)
             if tool == "transitionJiraIssue":
                 self.fields["status"] = self.stage("21")
                 self.assertEqual(args["transition"], {"id": "30"})
             if not self.partial:
-                self.fields.update(deepcopy(args["fields"]))
+                self.fields.update(deepcopy(args.get("fields", {})))
                 self.fields["assignee"]["active"] = True
                 for op in args.get("update", {}).get("labels", []):
                     if "remove" in op:
                         self.fields["labels"].remove(op["remove"])
                     else:
                         self.fields["labels"].append(op["add"])
-            self.fields["updated"] = "edited"
+            self.changelog(before, args)
             if self.during_edit:
                 self.during_edit()
             if self.lost:
@@ -160,7 +192,11 @@ class DeliveryJiraTests(unittest.TestCase):
             return {"success": True}
         self.assertEqual(tool, "addCommentToJiraIssue")
         self.posts.append(args)
+        if self.before_comment:
+            raise TimeoutError()
         self.comment("robot", json.loads(args["commentBody"]))
+        if self.comment_loss:
+            raise TimeoutError()
 
     def comment(self, author, body):
         ident = str(100 + len(self.history))
@@ -182,6 +218,8 @@ class DeliveryJiraTests(unittest.TestCase):
                     operation="project", input_revision="src", intent=intent))
 
     def apply(self, job):
+        if self.ledger:
+            self.ledger.reserve(job)
         return self.client.apply(job, job["packet"]["intent"])
 
     def test_atomic_change_lost_response_and_restart_readback(self):
@@ -362,6 +400,7 @@ class DeliveryJiraTests(unittest.TestCase):
 
     def oauth(self):
         self.config.pop("write_credential", None)
+        self.ledger = DeliveryLedger(self.config["root"], "ABC")
         self.client = self.tracker()
         self.during_edit = None
         transition = dict(type="object", properties={"id": {"type": "string"}})
@@ -369,7 +408,8 @@ class DeliveryJiraTests(unittest.TestCase):
         self.tools = {
             "addCommentToJiraIssue": {},
             "transitionJiraIssue": {"inputSchema": {"properties": {
-                "transition": transition, "fields": fields, "update": {"type": "object"}}}},
+                "transition": transition, "fields": fields, "update": {"type": "object"},
+                "historyMetadata": {"type": "object"}}}},
             "editJiraIssue": {"inputSchema": {"properties": {"fields": fields}}},
         }
 
@@ -453,3 +493,166 @@ class DeliveryJiraTests(unittest.TestCase):
             self.apply(self.job())
         self.assertEqual(len(self.posts), 1)
         self.assertFalse(self.history)
+
+    def restart(self):
+        self.ledger = DeliveryLedger(self.config["root"], "ABC", existing=True)
+        self.client = self.tracker()
+
+    def test_recover_transition_and_comment_after_edit_with_empty_screen(self):
+        self.empty_screen = self.lost = True
+        self.oauth()
+        job = self.job()
+        with self.assertRaises(TimeoutError):
+            self.apply(job)
+        self.assertEqual(len(self.posts), 1)
+        self.assertNotIn("transition", self.posts[0])
+        self.restart()
+        self.assertIsNone(self.client.readback(job))
+        self.assertEqual(len(self.posts), 1)
+        # The missing transition lands too, and loses its own reply.
+        with self.assertRaises(TimeoutError):
+            self.client.recover_comment(job)
+        self.assertEqual(self.posts[1]["transition"], {"id": "30"})
+        self.assertNotIn("fields", self.posts[1])
+        self.restart()
+        self.lost = False
+        receipt = self.client.recover_comment(job)
+        self.assertEqual(receipt["observed"], job["packet"]["intent"])
+        self.assertEqual([p["operation"] for p in self.grants], ["transition", "comment"])
+        self.assertEqual([p["native_id"] for p in self.grants], ["1000", "1001"])
+        self.assertEqual(set(self.client._events(job)),
+                         {"plan", "edit-receipt", "transition", "transition-receipt", "comment"})
+        self.restart()
+        self.assertIsNone(self.client.recover_comment(job))
+        self.assertEqual(self.client.readback(job), receipt)
+        self.assertEqual((len(self.posts), len(self.history)), (3, 1))
+
+    def test_missing_edit_evidence_and_wrong_native_actor_do_not_grant_continuation(self):
+        self.oauth()
+        job = self.job()
+        self.lost = True
+        with self.assertRaises(TimeoutError):
+            self.apply(job)
+        self.restart()
+        self.lost = False
+        event = self.changes[0]
+        wrong_fields = deepcopy(event)
+        wrong_fields["items"][0]["from"] = "other"
+        for rows in ([], [event, event], [dict(event, author=self.user("owner"))],
+                     [dict(event, historyMetadata={"extraData": {"reservation": "other"}})],
+                     [wrong_fields], [dict(event, created="unexpected")]):
+            self.changes = rows
+            with self.assertRaises(ValueError):
+                self.client.recover_comment(job)
+        self.assertFalse(self.grants)
+        self.assertEqual(len(self.posts), 1)
+        self.changes = [event]
+        self.assertEqual(self.client.recover_comment(job)["status"], "pass")
+        self.assertEqual(len(self.posts), 2)
+
+    def test_proven_owner_only_edit_requires_new_fence_before_sending_comment(self):
+        self.config["states"]["decision"] = "20"
+        self.oauth()
+        job = self.job()
+        self.client.authorize_comment = lambda *_: False
+        with self.assertRaises(ValueError):
+            self.apply(job)
+        proof = self.client.comment_authorization(job)
+        self.assertEqual(proof["operation"], "comment")
+        self.assertEqual(len(self.posts), 1)
+        self.restart()
+        self.assertEqual(self.client.comment_authorization(job), proof)
+        self.assertEqual(self.client.recover_comment(job)["status"], "pass")
+        self.assertEqual(len(self.posts), 2)
+
+    def test_absent_after_uncertain_comment_is_not_evidence_of_nondelivery(self):
+        self.oauth()
+        job = self.job()
+        self.before_comment = True
+        with self.assertRaises(TimeoutError):
+            self.apply(job)
+        self.restart()
+        self.assertIsNone(self.client.recover_comment(job))
+        self.assertIsNone(self.client.readback(job))
+        self.assertIsNone(self.client.comment_authorization(job))
+        self.assertEqual(len(self.posts), 2)
+        self.assertFalse(self.history)
+
+    def test_comment_lost_response_settles_only_by_readback(self):
+        self.oauth()
+        job = self.job()
+        self.comment_loss = True
+        with self.assertRaises(TimeoutError):
+            self.apply(job)
+        self.restart()
+        self.assertIsNone(self.client.recover_comment(job))
+        self.assertEqual(self.client.readback(job)["status"], "pass")
+        self.assertEqual(len(self.posts), 2)
+        self.assertEqual(len(self.history), 1)
+
+    def test_original_reservation_required_for_first_edit(self):
+        self.oauth()
+        job = self.job()
+        with self.assertRaises(ValueError):
+            self.client.apply(job, job["packet"]["intent"])
+        self.assertFalse(self.posts)
+
+    def test_zero_screen_label_edits_require_atomic_add_remove_support(self):
+        self.config["field"] = None
+        self.fields["labels"] = ["important", "1"]
+        self.empty_screen = True
+        self.oauth()
+        job = self.job()
+        with self.assertRaises(ValueError):
+            self.apply(job)
+        self.assertFalse(self.posts)
+        self.assertEqual(self.fields["labels"], ["important", "1"])
+
+    def test_separate_label_edit_only_with_individual_update_capability(self):
+        self.config["field"] = None
+        self.fields["labels"] = ["important", "1"]
+        self.empty_screen = True
+        self.oauth()
+        self.tools["editJiraIssue"]["inputSchema"]["properties"]["update"] = {"type": "object"}
+        self.assertEqual(self.apply(self.job())["status"], "pass")
+        self.assertEqual(self.posts[0]["update"]["labels"], [{"remove": "1"}, {"add": "2"}])
+        self.assertEqual(self.fields["labels"], ["important", "2"])
+        self.assertEqual(len(self.posts), 3)
+
+    def test_tampered_phase_data_cannot_grant_recovery(self):
+        self.oauth()
+        self.lost = True
+        job = self.job()
+        with self.assertRaises(TimeoutError):
+            self.apply(job)
+        with self.ledger._db(write=True) as db:
+            db.execute("UPDATE jira_effects SET record=replace(record, 'initial', 'replaced')")
+        self.restart()
+        with self.assertRaises(ValueError):
+            self.client.recover_comment(job)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_native_separate_owner_labels_and_transition_with_lost_edit_reply(self):
+        self.config["field"] = None
+        self.fields["labels"] = ["important", "1"]
+        self.empty_screen = self.lost = True
+        self.ledger = DeliveryLedger(self.config["root"], "ABC")
+        self.client = self.tracker()
+        job = self.job()
+        with self.assertRaises(TimeoutError):
+            self.apply(job)
+        self.assertEqual(len(self.posts), 1)
+        self.assertIn("historyMetadata", self.posts[0])
+        self.assertEqual(self.posts[0]["update"]["labels"], [{"remove": "1"}, {"add": "2"}])
+        self.assertEqual(self.fields["labels"], ["important", "2"])
+        self.assertEqual(self.fields["status"]["id"], "20")
+        self.restart()
+        self.lost = False
+        self.assertEqual(self.client.recover_comment(job)["status"], "pass")
+        self.assertEqual(self.posts[1]["transition"]["id"], "30")
+        self.assertNotIn("fields", self.posts[1])
+        self.assertEqual(self.fields["status"]["id"], "21")
+        self.assertIn("comment", self.posts[2]["update"])
+        self.restart()
+        self.assertIsNone(self.client.recover_comment(job))
+        self.assertEqual(len(self.posts), 3)
