@@ -11,14 +11,16 @@ import time
 import unittest
 from unittest.mock import patch
 
-from ai_squad.v2.command_worker import _checkout, _materialize, _settle, _turn
+from ai_squad.v2.command_worker import (_checkout, _inventory, _materialize, _package, _settle,
+                                         _source_scope, _turn)
 from ai_squad.v2.ephemeral import EphemeralWorker
 
 
 _SCRIPT = """
 import json, os, subprocess, sys
 from pathlib import Path
-job = json.loads(sys.stdin.readlines()[-1])
+lines = sys.stdin.readlines()
+job = json.loads(lines[-1])
 if kind == "codex":
     args = sys.argv[1:]
     sandbox = "workspace-write" if job["action"] == "repair" else "read-only"
@@ -36,9 +38,13 @@ emit("turn.started")
 candidate = None
 if job["action"] == "repair":
     Path("result").write_text("done")
-    subprocess.run(["git", "add", "result"], check=True)
-    subprocess.run(["git", "commit", "-qm", "fixture"], check=True)
-    candidate = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    if source:
+        if kind == "codex":
+            assert "Do not stage, commit" in "".join(lines[:-1])
+    else:
+        subprocess.run(["git", "add", "result"], check=True)
+        subprocess.run(["git", "commit", "-qm", "fixture"], check=True)
+        candidate = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
 result = dict(id=job["id"], revision=job["revision"], status=verdict,
               evidence="fixture-evidence", candidate=candidate)
 message = dict(type="agent_message", text=json.dumps(result))
@@ -81,12 +87,19 @@ class CommandWorker(unittest.TestCase):
         path.chmod(0o700)
         return path
 
-    def setup_worker(self, action="assess", kind="jsonl", verdict="pass", exit_status=0, offline=False):
+    def setup_worker(self, action="assess", kind="jsonl", verdict="pass", exit_status=0,
+                     offline=False, source=False):
         self.action = action
         if action != "repair":
             for path in [self.checkout, *self.checkout.rglob("*")]:
                 path.chmod(0o500 if path.is_dir() else 0o400)
-        native = self.executable("script", f"{kind=!r}\n{verdict=!r}\n{exit_status=!r}\n" + _SCRIPT)
+        if source:
+            (self.checkout / "result").write_text("base")
+            (self.checkout / ".gitignore").write_text("ignored\n")
+            self.git("add", "result", ".gitignore")
+            self.git("commit", "-qm", "seed")
+            self.base = self.git("rev-parse", "HEAD")
+        native = self.executable("script", f"{kind=!r}\n{verdict=!r}\n{exit_status=!r}\n{source=!r}\n" + _SCRIPT)
         argv = [str(native)] + (["run", "--json"] if kind == "jsonl" else [])
         profile = dict(worker="alias", principal="actor", capabilities=[action])
         common = dict(project="demo", repository="example/repo", generation="grant")
@@ -96,6 +109,8 @@ class CommandWorker(unittest.TestCase):
         if offline:
             (self.root / "copies").mkdir(mode=0o700)
             cfg.update(checkouts=str(self.root / "copies"), offline_source=str(self.checkout))
+        if source:
+            cfg["source_repair"] = dict(job="repair", revision=self.base, paths=["result"], max_bytes=4)
         self.settings = cfg
         config.write_text(json.dumps(cfg))
         config.chmod(0o600)
@@ -229,6 +244,106 @@ main({str(config)!r}, {digest(config)!r})
         for path in [target, *target.rglob("*")]:
             if path.is_dir():
                 path.chmod(0o700)
+
+    def test_source_repair_creates_one_clean_child_and_keeps_both_originals(self):
+        self.setup_worker(action="repair", kind="codex", offline=True, source=True)
+        receipt = self.execute()
+        self.assertEqual(receipt["status"], "pass")
+        worker = self.root / "copies" / self.provision
+        target = worker.parent / sha256(b"candidate:repair").hexdigest()
+        _checkout(target, "example/repo", receipt["candidate"], True)
+        self.assertEqual(self.git("-C", str(target), "rev-parse", "HEAD^"), self.base)
+        self.assertEqual(self.git("-C", str(target), "show", "HEAD:result"), "done")
+        self.assertEqual(self.git("-C", str(worker), "rev-parse", "HEAD"), self.base)
+        self.assertEqual((worker / "result").read_text(), "done")
+        self.assertEqual((self.checkout / "result").read_text(), "base")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        resumed = EphemeralWorker(self.root / "state", self.worker.config, existing=True)
+        job = self.job("repair", receipt["packet"]["binding"])
+        self.assertEqual(resumed.send(job, job["packet"]), receipt)
+        self.assertEqual(len(list(target.parent.glob(".repair-*"))), 1)
+        review = dict(self.job("provision"), id="b" * 64, revision=receipt["candidate"])
+        review["packet"].update(phase="review", references=[receipt["evidence"]])
+        frozen = _materialize(self.settings, review, False)
+        self.addCleanup(self.make_writable, frozen)
+        _checkout(frozen, "example/repo", receipt["candidate"], False)
+        self.assertEqual((frozen / "result").read_text(), "done")
+
+    def test_offline_materialization_rejects_alternate_object_sources(self):
+        self.setup_worker(action="repair", offline=True, source=True)
+        job = self.job("provision")
+        for name in ("alternates", "http-alternates"):
+            with self.subTest(name=name):
+                path = self.checkout / ".git/objects/info" / name
+                path.write_text("unsupported")
+                with self.assertRaises(ValueError):
+                    _materialize(self.settings, job, True)
+                self.assertFalse((self.root / "copies" / self.provision).exists())
+                path.unlink()
+
+    def _dirty_negative(self, status):
+        self.setup_worker(action="repair", kind="codex", offline=True, source=True, verdict=status)
+        receipt = self.execute()
+        self.assertEqual(receipt["status"], status)
+        self.assertNotIn("candidate", receipt)
+        copies = self.root / "copies"
+        self.assertEqual(list(copies.iterdir()), [copies / self.provision])
+        self.assertEqual((copies / self.provision / "result").read_text(), "done")
+
+    def test_failure_retains_partial_edit_and_retires(self):
+        self._dirty_negative("fail")
+
+    def test_refusal_retains_partial_edit_and_retires(self):
+        self._dirty_negative("refused")
+
+    def test_uncertain_repair_never_packages(self):
+        self.setup_worker(action="repair", offline=True, source=True, exit_status=7)
+        self.assertEqual(self.execute()["status"], "received")
+        copies = self.root / "copies"
+        self.assertEqual(list(copies.iterdir()), [copies / self.provision])
+
+    def test_source_scope_and_returned_checkout_must_be_exact(self):
+        self.setup_worker(action="repair", offline=True, source=True)
+        cfg = self.settings
+        job = self.job("repair")
+        rule = _source_scope(cfg, job, self.checkout)
+        for fields in (dict(job="other"), dict(revision="7" * 40), dict(paths=[]),
+                       dict(paths=["../result"]), dict(paths=[".git/config"]),
+                       dict(paths=["/result"]), dict(paths=["result", "result"]),
+                       dict(max_bytes=False), dict(max_bytes=0)):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                _source_scope(dict(cfg, source_repair=dict(rule, **fields)), job, self.checkout)
+
+        for index, mode in enumerate(("empty", "oversize", "ignored", "symlink", "hardlink",
+                                      "unapproved", "metadata", "chmod", "delete", "hook")):
+            with self.subTest(mode=mode):
+                root = _materialize(cfg, dict(job, id=f"{index:064x}"), True)
+                before, _ = _inventory(root, rule)
+                target = root / "result"
+                if mode != "empty":
+                    target.write_text("done")
+                if mode == "oversize":
+                    target.write_text("large")
+                if mode == "ignored":
+                    (root / "ignored").write_text("extra")
+                if mode == "unapproved":
+                    (root / ".gitignore").write_text("contents")
+                if mode == "metadata":
+                    (root / ".git/config").write_text("wrong")
+                if mode == "hook":
+                    (root / ".git/hooks").mkdir()
+                    (root / ".git/hooks/pre-commit").write_text("exit 1")
+                if mode == "chmod":
+                    target.chmod(0o700)
+                if mode in ("delete", "hardlink", "symlink"):
+                    target.unlink()
+                if mode == "symlink":
+                    target.symlink_to(self.checkout / "result")
+                if mode == "hardlink":
+                    target.hardlink_to(root / ".gitignore")
+                with self.assertRaises(ValueError):
+                    _package(cfg, job, root, before)
+                self.assertFalse((root.parent / sha256(b"candidate:repair").hexdigest()).exists())
 
     def test_offline_checkout_rejects_hooks_before_materialization(self):
         self.setup_worker(action="repair", offline=True)

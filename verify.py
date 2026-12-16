@@ -54,6 +54,16 @@ DELIVERY_REQUIRED = {
         "test_ephemeral.Leases.test_restart_after_ack_does_not_restart_or_resend",
     "worker_stalled_ack":
         "test_ephemeral.Leases.test_stalled_worker_ack_does_not_establish_completion",
+    "worker_source_scope":
+        "test_command_worker.CommandWorker.test_source_scope_and_returned_checkout_must_be_exact",
+    "worker_source_candidate":
+        "test_command_worker.CommandWorker.test_source_repair_creates_one_clean_child_and_keeps_both_originals",
+    "worker_failed_repair":
+        "test_command_worker.CommandWorker.test_failure_retains_partial_edit_and_retires",
+    "worker_refused_repair":
+        "test_command_worker.CommandWorker.test_refusal_retains_partial_edit_and_retires",
+    "worker_uncertain_repair":
+        "test_command_worker.CommandWorker.test_uncertain_repair_never_packages",
     "worker_exact_checkout":
         "test_command_worker.CommandWorker.test_offline_repair_supplies_a_separate_read_only_checkout_for_review",
     "worker_native_identity":

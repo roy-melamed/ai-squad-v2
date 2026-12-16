@@ -100,7 +100,7 @@ unresolved command requires readback and an investigation.
 The operator supplies a trusted, clean, private standalone repository. Its
 origin must equal `https://github.com/<repository>.git`, with no embedded
 credentials. Use ordinary local Git configuration, no active hooks, submodules,
-symlinks, object alternates, shared worktrees or extra files. Protect the
+symlinks, hard links, object alternates, shared worktrees or extra files. Protect the
 source from concurrent changes. Each job must match the full commit SHA.
 
 * With `offline_source`, the operator pins the absolute path to the private
@@ -109,10 +109,10 @@ source from concurrent changes. Each job must match the full commit SHA.
   checks it out detached. No remote is contacted. Read-only phases remove
   write permissions throughout the copy. Repair gets its own writable copy.
   Only a new writable offline copy receives a repository-local Git identity,
-  `Local repair worker` with `repair-<first 16 provision ID digits>@workers.invalid`.
+  `Local repair worker` with `repair-<first 16 checkout ID digits>@workers.invalid`.
   This allows local commits without borrowing anyone's global identity. It
-  grants no authority and provides no proof of reviewer identity. The worker
-  must still create a clean, changed, single-parent child commit.
+  grants no authority and provides no proof of reviewer identity. A passing
+  repair requires a clean, changed, single-parent child commit.
   A later phase in the same scope can copy that candidate from the recorded
   repair checkout if its references include the repair evidence. For a
   distinct frozen integration commit, first supply the verified integrated
@@ -125,6 +125,50 @@ source from concurrent changes. Each job must match the full commit SHA.
 
 Preserve unsuccessful copies and uncommitted changes for investigation.
 Never use a live product checkout as a worker directory.
+
+## Source-only repair
+
+When a worker may change source files but cannot write Git metadata, the
+operator can explicitly authorize a separate local packaging step. Before
+admission, include a `source_repair` field in that job's pinned private
+profile alongside `offline_source`. Replace the placeholders with the
+authorized work reservation ID and full input commit.
+
+```json
+{
+  "source_repair": {
+    "job": "<repair job ID>",
+    "revision": "<40-character input SHA>",
+    "paths": ["src/example.py"],
+    "max_bytes": 8192
+  }
+}
+```
+
+Use the work ID for `repair`, distinct from the earlier provision ID.
+Only tracked regular files are eligible. Every component of a relative path
+must begin with an ASCII letter, digit or underscore. Later characters can
+also include periods and hyphens. The positive byte limit applies to the
+combined final size of all changed files. Keep the original source, private
+registry and all other checkouts outside the native worker's sandbox.
+
+The worker edits only those files, performs its authorized checks and
+returns a null candidate even on success. It must leave Git metadata alone.
+The wrapper compares the complete file inventory against the pre-run
+snapshot. It rejects empty changes, empty replacement files, extra paths
+including ignored files, mode changes, links and changes to Git metadata.
+It takes only validated file bytes into a fresh private checkout from the
+trusted base. It creates one detached child and verifies its parent, changed
+paths and clean checkout before returning the candidate. The checkout ID
+is the SHA-256 hex digest of the UTF-8 string `candidate:` followed by the
+work ID. This local candidate still needs independent review, current checks,
+protected integration and frozen testing.
+
+A verified repair failure or refusal with a null candidate preserves the
+partial edits, records the negative result and permits retirement. An
+invalid or missing final response stays unresolved. Never resubmit work
+or repeat packaging to recover an uncertain result. Retain both copies
+and reconcile the durable lease and receipt.
 
 ## Native protocol and optional Codex profile
 
@@ -139,8 +183,9 @@ on stdout in this order.
    `type` is `item.completed`, its `item.type` is `agent_message` and
    `item.text` is a JSON string containing exactly `id`, `revision`,
    `status`, `evidence` and `candidate`. Echo the job ID and input revision.
-   Use `pass`, `fail` or `refused` with a verifiable reference. Only a passing
-   repair supplies a non-null candidate. A passing review supplies the
+   Use `pass`, `fail` or `refused` with a verifiable reference. A passing
+   Git-based repair supplies its commit. All other native results use a
+   null candidate, including source-only repair. A passing review supplies the
    submitted review URL. Independent integration must verify that review,
    checks and protected merge before testing.
 4. `turn.completed`, EOF and zero exit permit validation of the result.
@@ -163,12 +208,18 @@ ignores only explicit `commentary` before the single required `final_answer`.
 A missing or unknown phase, a second final answer or an incomplete turn
 leaves the job unresolved. A structured final refusal remains a refusal.
 
-Repair uses `workspace-write`. If local policy prevents a commit, leave the
-work held. Never relax the sandbox to complete a repair. The wrapper passes
+Repair uses `workspace-write`. If an authorized Git-based repair cannot
+commit, preserve the operation and its evidence. Never relax the sandbox
+or switch repair protocols to bypass a refusal. The wrapper passes
 instructions and job data through stdin. It correlates the CLI thread and
 structured output. The CLI thread event does not attest the remote account,
 so independent credential verification remains mandatory. The adapter
 does not publish a review or a branch, enable spending, or deploy anything.
-Only local CLI help and scripted events were tested. Actual CLI event
-compatibility, account access and sandbox behavior require independent
-verification before activation.
+The automated suite uses scripted CLI events. A separate VM trial ran the
+native CLI against a one-file repository in a temporary service sandbox.
+It made a single authorized edit and returned the result for local packaging.
+Local fixtures checked the change, integrated it into a two-parent commit,
+and tested that revision. Two further scans left human acceptance pending
+without another delivery. This trial used no live issue, published branch
+or release credentials. Verify the installed CLI, worker identities, tracker
+permissions and checkout isolation independently before activation.
