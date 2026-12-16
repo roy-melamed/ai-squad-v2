@@ -1,0 +1,55 @@
+# AI Squad V2
+
+What should an AI system do when the software already meets the specification? Try the last-seat experiment. Two customers request the last reservation at the same instant. One implementation grants it twice. The other needs no change.
+
+This repository is an **isolated pilot**. The scheduler, SQLite journals, concurrent booking requests and lost-response recovery run locally. The approvals, Jira service, model replies, integration checks and worker identities are fixtures. There is no live deployment command or API key requirement. The package uses the Python standard library and POSIX file locks. Use Python 3.10 or later on Linux or macOS.
+
+## Compare the workflows
+
+From the repository root, run the following commands.
+
+```sh
+python3 -m ai_squad v2 pilot
+python3 -m unittest discover -s tests
+```
+
+The pilot compares the original Board queue with V2 on the same two inputs. Both receive a worker that saves its result and loses the first reply. A simulated operator recovers the original Board claim. V2 reads back the durable result when the scheduler returns. The baseline is the Board API, which is narrower than a complete installation with extra recovery scripts. Time and disk use vary. Inspect `pairs` for raw actions, evidence and decision counts. The test fails on missed defects, budget overruns or failure to reduce manual recovery.
+
+Tests use temporary directories, child processes and loopback HTTP servers. The two recorded model protocols exercise parsing and refusal handling without paid inference. Installed clients use the command `ai-squad-v2` in an isolated environment. Avoid installing both generations into one environment because they share a Python import name.
+
+## Try one scheduler with two projects
+
+```sh
+demo=$(mktemp -d)
+python3 -m ai_squad --root "$demo/a" v2 init --project alpha
+python3 -m ai_squad --root "$demo/b" v2 init --project beta --correct
+python3 -m ai_squad --root "$demo" v2 serve \
+  --config "$demo/a/.squad-v2/config.json" \
+  --config "$demo/b/.squad-v2/config.json" --cycles 6 --interval 1
+python3 -m ai_squad --root "$demo/a" v2 board
+python3 -m ai_squad --root "$demo/a" v2 evidence --outcome seat
+```
+
+Each project has its own specification, tracker and ledger. Both use the same outcome ID. The scheduler admits one project with sends per cycle, remembers where to resume and skips past blocked projects. Use one shared scheduler root. A stopped scheduler can be observed independently with `v2 watch --max-age 60` on the project root.
+
+Use `v2 scan` to run one additional cycle. Copy a scan ID into `v2 replay --scan ID` to recompute its selection without calling a model or sending any work. Use `v2 lesson --id ID` to inspect a failed experiment. For a simulated decision, use the exact revision and question ID on the current card.
+
+```sh
+python3 -m ai_squad --root "$demo/a" v2 reply --outcome seat \
+  --decision accept --revision REVISION --question QUESTION_ID
+python3 -m ai_squad --root "$demo/a" v2 scan
+```
+
+The example records a synthetic owner decision for the booking case. It gives no authority over any real project.
+
+## Boundaries
+
+- [Working agreement](AGENTS.md) and [workflow skill](skills/squad-it/SKILL.md) define the portable rules.
+- [Core](ai_squad/v2/core.py) ranks recorded proposals, reserves before delivery and stores replay inputs. [Broker](ai_squad/v2/broker.py) serializes cycles. [Tracker](ai_squad/v2/jira.py) has an injectable serialized service and local fixtures. [Workers](ai_squad/v2/workers.py) support subprocess packets and an injected session client. The example uses a deterministic recorded planner and a local booking harness.
+- [Learning](ai_squad/v2/learning.py) archives referenced lessons, evaluates policy changes and supports recovery of disposable scratch entries. Its archive is local. It never deletes working files.
+- [Baseline](ai_squad/_baseline/) is the frozen Board comparison from AI Squad revision `89b8fc8ff4ddbdb6405c784181095ff5c7f04e48`. It has no scheduled service. Its role definitions exist only for the measurement.
+- `python3 -m ai_squad v2 inventory PATH_TO_QUEUE [OTHER_QUEUE]` reports checkpoints and pending work from old dispatcher ledgers in read-only mode. Keep these reports private. They do not cover out-of-band holds or prove migration readiness.
+
+## Before live use
+
+A real adapter must authenticate original approvals, users, evidence and exact candidates. It must carry over outstanding work and holds, bound spending, verify current protections and read back every mutation. The fixture verifier and local identities cannot supply those guarantees. Compare live inputs read-only, verify operational limits, independently review and test the frozen release, and obtain explicit authorization for each project. Stop the old writer before enabling its replacement. On rollback, stop the new writer and reconcile outstanding receipts before resuming. Never run two writers against the same project.
