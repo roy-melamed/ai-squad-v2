@@ -1,7 +1,11 @@
 from copy import deepcopy
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import sqlite3
+import json
 
-from ai_squad.v2.comparison import compare
+from ai_squad.v2.comparison import compare, observe
 from ai_squad.v2.dispatch import digest, plan
 
 
@@ -67,3 +71,42 @@ class Paired(unittest.TestCase):
         self.prior["revision"] = digest(self.rows[self.key])
         with self.assertRaises(ValueError):
             self.inspect()
+
+
+    def test_pre_export_edit_does_not_drop_older_delivery(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / "queue"
+            identity = dict(project="P", repository="org/p", root=root, site="example.invalid")
+            target = dict(project=identity, role="review")
+            receipt = dict(target=target, reservation="first", native_id="one", evidence="record")
+            job = dict(id="first", target=target, operation=dict(
+                issue=dict(item=self.key, project=identity), action="inspect", revision="earlier"))
+            db = sqlite3.connect(path)
+            try:
+                db.executescript("""
+                    CREATE TABLE metadata(key,value);
+                    CREATE TABLE revisions(item,revision);
+                    CREATE TABLE operations(id,state,body,receipt,result);
+                """)
+                db.execute("INSERT INTO metadata VALUES ('project',?)", (json.dumps(identity),))
+                db.execute("INSERT INTO revisions VALUES (?,'old-1')", (self.key,))
+                db.execute("INSERT INTO operations VALUES ('first','settled',?,?,?)",
+                           (json.dumps(job), json.dumps(receipt), json.dumps(receipt)))
+                db.commit()
+            finally:
+                db.close()
+            self.source["checkpoint"] = "snapshot"
+            binding = dict(predecessor=self.source, policy=self.policy, checkpoint="snapshot",
+                           queue=str(path), repository=identity["repository"], jira=identity)
+            with self.assertRaises(ValueError):
+                observe(binding)
+            self.prior.update(issue="10", triggers=["9"], action=None, target=None,
+                              reason="already reserved", receipts={"first": dict(
+                                  action="inspect", target="review", revision="earlier",
+                                  receipt=digest(receipt))})
+            self.rows[self.key].update(updated="later", labels=["extra"])
+            self.prior["revision"] = digest(self.rows[self.key])
+            self.source["watermark"] = digest(self.rows)
+            result = compare(self.policy, observe(binding), self.rows, {self.key}, self.cap)
+            self.assertTrue(result["matches"])
+            self.assertEqual(result["queue"], [])

@@ -42,9 +42,11 @@ def observe(binding):
                     and first["native_id"] == last["native_id"] and first["native_id"]
                     and all(r["target"] == target and r["reservation"] == op and r["evidence"]
                             for r in (first, last)))
-            if action["revision"] == revisions.get(key):
-                receipts.setdefault(key, {})[op] = dict(action=action["action"], target=target["role"],
-                                                        receipt=digest(last))
+            # A housekeeping edit may have advanced the last revision before
+            # export. Keep every receipt or block on a missing migration record.
+            require(key in source["items"] and action["revision"])
+            receipts.setdefault(key, {})[op] = dict(action=action["action"], target=target["role"],
+                                                    revision=action["revision"], receipt=digest(last))
     for key, observed in source["items"].items():
         require(observed["legacy_revision"] == revisions.get(key)
                 and observed["receipts"] == receipts.get(key, {}))
@@ -64,7 +66,7 @@ def compare(policy, source, rows, verified, caps):
     for key, prior in source["items"].items():
         require(prior["revision"] == digest(rows[key]) and prior["explanation"])
         if prior["receipts"]:
-            require(prior.get("issue") == rows[key]["id"] and
+            require(prior.get("triggers") and prior.get("issue") == rows[key]["id"] and
                     prior.get("triggers") == [c["id"] for c in rows[key]["comments"]])
         for op in prior["receipts"]:
             history.append((dict(id=op, project=project, outcome=key, action="consumed",

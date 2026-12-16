@@ -27,7 +27,7 @@ Run `python3 -B -m ai_squad.v2.service shadow /absolute/private/registry.json` f
 
 ## Paired comparison
 
-The private `predecessor` record is an independently normalized observation of a completed incumbent scan. Bind the project and stable checkpoint, full tracker watermark and secondary receipt inventory. Include an item per observed card, including cards filtered by a verified hold. Record the native revision, normalized issue digest, action, target, reason, explanation and the current revision’s receipt references. Use null action and target for a deferred decision.
+The private `predecessor` record is an independently normalized observation of a completed incumbent scan. Bind the project and stable checkpoint, full tracker watermark and secondary receipt inventory. Include an item per observed card, including cards filtered by a verified hold. Record the native revision, normalized issue digest, action, target, reason, explanation and receipt references for every previous revision. Use null action and target for a deferred decision.
 
 The shadow reader checks the real journal identity, settled operations and receipt bindings, then compares both policies on exactly the same issue snapshot. A stale observation fails closed. A different decision returns the field-level pair and a failing exit code. A reservation from the earlier system prevents another assessment on that observation even when its native ID format is different. Keep this export private. Reconcile every discrepancy and make a fresh comparison before switching.
 
