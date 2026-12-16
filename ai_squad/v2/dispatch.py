@@ -70,14 +70,20 @@ def plan(policy, rows, verified, capabilities, history):
     """Pure. Only supplied identities and current evidence participate in selection."""
     project, routes = policy["project"], policy["routes"]
     occupied, unresolved, refused, finished, ids = set(), set(), set(), {}, set()
-    consumed = {(k, item["revision"]) for k, item in policy.get("consumed", {}).items()
-                if item["receipts"]}
+    # Import exactly the same operation IDs we would reserve today. Any drift
+    # in presentation, labels or update time is irrelevant to delivery identity.
+    for key, item in policy.get("consumed", {}).items():
+        if item["receipts"]:
+            if not item.get("triggers") or item.get("issue") != routes[key]["id"]:
+                unresolved.add(key)
+            else:
+                ids.update(digest([project, item["issue"], trigger, "assess"])
+                           for trigger in item["triggers"])
     for job, receipt in history:
         if job["project"] != project:
             raise ValueError("foreign journal")
         ids.add(job["id"])
         if job["action"] == "consumed":
-            consumed.add((job["outcome"], job["revision"]))
             continue
         key = job["outcome"]
         if not receipt or receipt["status"] == "received":
@@ -97,7 +103,7 @@ def plan(policy, rows, verified, capabilities, history):
             route = routes[key]
             identity = [project, row["id"], _trigger(row, route), "assess"]
             op = digest(identity)
-            if op in ids or (key, digest(row)) in consumed:
+            if op in ids:
                 reason = "already reserved"
             elif key in refused:
                 reason = "held"

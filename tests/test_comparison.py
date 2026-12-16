@@ -43,7 +43,7 @@ class Paired(unittest.TestCase):
                 compare(self.policy, dict(self.source, **bad), self.rows, {self.key}, self.cap)
 
     def test_previously_delivered_action_never_replays(self):
-        self.prior.update(action=None, target=None, reason="already reserved",
+        self.prior.update(issue="10", triggers=["9"], action=None, target=None, reason="already reserved",
                           receipts={"different-legacy-id": dict(action="inspect", target="review")})
         result = self.inspect()
         self.assertTrue(result["matches"])
@@ -53,3 +53,17 @@ class Paired(unittest.TestCase):
         fresh = deepcopy(self.rows)
         fresh[self.key]["comments"][0]["id"] = "11"
         self.assertEqual(len(plan(live, fresh, {self.key}, self.cap, [])["queue"]), 1)
+
+
+    def test_receipt_survives_unrelated_edits_and_missing_identity_fails_closed(self):
+        self.prior.update(issue="10", triggers=["9"], receipts={"old-id": {"action": "inspect"}})
+        live = dict(self.policy, consumed=self.source["items"])
+        for change in ({"updated": "different"}, {"labels": ["new"]}):
+            self.rows[self.key].update(change)
+            self.assertEqual(plan(live, self.rows, {self.key}, self.cap, [])["queue"], [])
+        self.prior.pop("triggers")
+        self.assertEqual(plan(live, self.rows, {self.key}, self.cap, [])["queue"], [])
+        self.source["watermark"] = digest(self.rows)
+        self.prior["revision"] = digest(self.rows[self.key])
+        with self.assertRaises(ValueError):
+            self.inspect()

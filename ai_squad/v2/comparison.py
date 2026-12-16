@@ -63,11 +63,14 @@ def compare(policy, source, rows, verified, caps):
     history = []
     for key, prior in source["items"].items():
         require(prior["revision"] == digest(rows[key]) and prior["explanation"])
+        if prior["receipts"]:
+            require(prior.get("issue") == rows[key]["id"] and
+                    prior.get("triggers") == [c["id"] for c in rows[key]["comments"]])
         for op in prior["receipts"]:
             history.append((dict(id=op, project=project, outcome=key, action="consumed",
                                  revision=prior["revision"]),
                             {"status": "settled"}))
-    result = plan(policy, rows, verified, caps, history)
+    result = plan(dict(policy, consumed=source["items"]), rows, verified, caps, history)
     queue = {job["outcome"]: job for job in result["queue"]}
     comparisons = {}
     for key, reason in result["decisions"].items():
