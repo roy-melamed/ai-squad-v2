@@ -1,0 +1,81 @@
+# Outcome delivery engine
+
+Use `ai_squad.v2.delivery.scan_once(config, ledger, tracker, worker, checks,
+clock)` for one bounded project scan. Give each project a dedicated private
+`DeliveryLedger(root, project)`. Reopen a provisioned journal with
+`existing=True`. The caller owns service scheduling, real adapter bindings,
+independent review of the rollout candidate, and per-project activation under
+one writer. See [the handover procedure](HANDOVER.md) for activation and rollback.
+
+`tracker.read()` supplies a complete project snapshot with an immutable input
+revision, authorized outcome, frozen criterion, dependencies, holds, source
+token, verified replies and observed projection. `checks.authorize` verifies
+the current approval and writer grant against that snapshot. The engine
+rechecks the observation and authorization immediately before admitting each
+effect. The tracker adapter must conditionally apply the projection using the
+expected input revision and source token. The worker adapter must verify the
+native session and lease at the operation boundary.
+
+A scan first reads back its outstanding reservations. It selects an available
+verified worker by capability and stable identity order or reserves an
+on-demand provision request. A provision receipt binds a project, repository,
+worker, principal, native session and lease. Each lease receives one work
+operation. The engine reserves retirement after verified settlement. An
+uncertain start, send, retirement or tracker write can only be reconciled
+through the native adapter's `readback(job)`. Preserve the same journal across
+restart and rollback. Terminal refusals stay in the journal and hold the
+affected outcome.
+
+An assessment pass leaves source unchanged and opens candidate-specific
+human acceptance. A failed assessment can lead to bounded repair, exact review,
+current CI and verified protected integration, and an independent test of
+the frozen integration revision. Acceptance names the tested integration revision. Verification uses distinct principals. Exhausted
+correction opens an investigation with an owner and deadline. A changed input
+requires fresh work and evidence. Rejected evidence holds the candidate.
+Coordinator and human roles are supplied by configuration. The engine grants
+no deployment, extra spending or final acceptance authority.
+
+Tracker projection publishes a worker as active after a matching acknowledgment.
+The projection records the last verified result, the candidate, the next action
+and the next check time. Where a decision is open, it identifies the human
+decision owner. Native tracker readback must echo the full intent. Failed or
+ambiguous projection stops further effects for the affected outcome until
+reconciled. Source and revision checks belong in the adapter as well as the
+scan. Adapters must bound their calls and retain original operation bindings
+and evidence.
+
+The engine supports one frozen criterion per outcome and grant. Each scan
+admits at most one lifecycle action per outcome, along with projection and
+receipt reconciliation. The capacity limit is per project. Cross-project
+fairness, permission discovery, worker isolation, protected integration and
+native evidence authentication are responsibilities of the supervisor and
+adapters. Repository tests use injected fixture adapters. Live activation and
+rollback evidence are separate handover checks.
+
+## Liveness, retained holds and decision history
+
+When the worker adapter reports an acknowledged reservation stalled, project
+one coordinator-owned investigation with a recorded deadline and recheck time.
+Keep the original reservation pending for readback. A late verified terminal
+receipt can settle it and permit retirement. The scan report lists observed
+projection deadlines that have passed under `overdue`. These observations add
+no tracker comments and preserve the original recheck time.
+
+Refusals survive input changes. An explicit hold still in effect when the input
+revision changes stays held for reconciliation. Exhausted correction stays
+held across input changes under the same grant. A repeat scan checks the
+original worker and retirement receipts through the ledger and native readback.
+
+Tracker snapshots must include the current native evidence for decisions
+already consumed on the current input, including after later projections.
+A missing, edited, stale or conflicting reply holds further progress. A
+tracker adapter that exposes replies only after the latest projection must
+supply complete verified reply history before enabling this workflow live.
+
+Set `require_manifest=True` with an integration adapter that returns a complete
+manifest and its digest. The adapter receives the original full independent
+review receipt. Both provision and test carry the entire verified proof,
+including the frozen revision and manifest when supplied. The engine verifies
+proof immediately before both effects and checks it again before accepting a
+test result for human review. Changed proof holds the reserved scope for
+reconciliation.

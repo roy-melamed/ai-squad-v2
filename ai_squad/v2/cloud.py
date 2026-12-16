@@ -255,6 +255,10 @@ class CloudJira:
         owners = [role for role, option in c["owners"].items() if option in ids]
         return owners[0] if len(owners) == 1 else "unknown"
 
+    def _comment(self, raw):
+        return {"id": raw["id"], "author": self._account(raw["author"]),
+                "created": raw["created"], "updated": raw["updated"], "text": _text(raw["body"])}
+
     def _comments(self, issue_id):
         rows, seen, total = [], set(), None
         while True:
@@ -269,9 +273,7 @@ class CloudJira:
                 ident = _id(raw["id"])
                 _check(ident not in seen and raw["created"] and raw["updated"], "ambiguous comment")
                 seen.add(ident)
-                rows.append({"id": ident, "author": self._account(raw["author"]),
-                             "created": raw["created"], "updated": raw["updated"],
-                             "text": _text(raw["body"])})
+                rows.append(self._comment(raw))
             if len(rows) == total:
                 return rows
             _check(page["comments"] and len(rows) < total, "incomplete comment page")

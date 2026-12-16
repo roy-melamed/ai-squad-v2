@@ -2,7 +2,7 @@
 
 What should an AI system do when the software already meets the specification? Try the last-seat experiment. Two customers request the last reservation at the same instant. One implementation grants it twice. The other needs no change.
 
-The **isolated pilot** runs separately from the [live handover service](HANDOVER.md). The scheduler, SQLite journals, concurrent booking requests and lost-response recovery run locally. The approvals, Jira service, model replies, integration checks and worker identities are fixtures. The examples require no credentials. The package uses the Python standard library and POSIX file locks. Use Python 3.10 or later on Linux or macOS.
+The **isolated pilot** runs separately from the [opt-in delivery supervisor](delivery-service.md). The scheduler, SQLite journals, concurrent booking requests and lost-response recovery run locally. The approvals, Jira service, model replies, integration checks and worker identities are fixtures. The examples require no credentials. The package uses the Python standard library and POSIX file locks. Use Python 3.10 or later on Linux or macOS.
 
 ## Compare the workflows
 
@@ -13,7 +13,7 @@ python3 -m ai_squad v2 pilot
 python3 verify.py
 ```
 
-The `v2 pilot` command measures only the matched booking benchmark. Use `python3 verify.py` for the overall isolated pilot verdict. It requires the benchmark, full suite, process restart, independent alert, stalled worker, blocked coordinator, adapter swaps and rollback checks to pass.
+The `v2 pilot` command measures only the matched booking benchmark. Use `python3 verify.py` for the overall isolated pilot verdict. It requires the benchmark, full suite and named gates for restart, alerts, stalls, adapter swaps, rollback, protected integration, disposable worker recovery and tracker readback. CI runs the same verifier. Fixture results measure protocol behavior and recovery in isolation.
 
 The benchmark compares the original Board queue with V2 on the same two inputs. Both receive a worker that saves its result and loses the first reply. A simulated operator recovers the original Board claim. V2 reads back the durable result when the scheduler returns. The baseline is the Board API, which is narrower than a complete installation with extra recovery scripts. Time and disk use vary. Inspect `pairs` for raw actions, evidence and decision counts. The test fails on missed defects, budget overruns or failure to reduce manual recovery.
 
@@ -52,6 +52,26 @@ The example records a synthetic owner decision for the booking case. It gives no
 - [Baseline](ai_squad/_baseline/) is the frozen Board comparison from AI Squad revision `89b8fc8ff4ddbdb6405c784181095ff5c7f04e48`. It has no scheduled service. Its role definitions exist only for the measurement.
 - `python3 -m ai_squad v2 inventory PATH_TO_QUEUE [OTHER_QUEUE]` reports checkpoints and pending work from old dispatcher ledgers in read-only mode. Keep these reports private. They do not cover out-of-band holds or prove migration readiness.
 
-## Before live use
+## Opt-in delivery and live handover
 
-A real adapter must authenticate original approvals, users, evidence and exact candidates. It must carry over outstanding work and holds, bound spending, verify current protections and read back every mutation. The fixture verifier and local identities cannot supply those guarantees. Compare live inputs read-only, verify operational limits, independently review and test the frozen release, and obtain explicit authorization for each project. Stop the old writer before enabling its replacement. On rollback, stop the new writer and reconcile outstanding receipts before resuming. Never run two writers against the same project.
+The delivery engine routes approved outcomes by capability and capacity. It can
+use disposable workers for assessment, bounded repair, exact independent
+review and frozen testing after verified protected integration. Acknowledged
+work and verified evidence drive tracker projection. Stalls and uncertain
+effects remain in recovery. The engine verifies submitted integration evidence
+through its adapter. Merge, promotion, spending and deployment each retain
+their own authorization.
+
+The [engine guide](DELIVERY.md) defines the project- and harness-independent
+contract. The [delivery supervisor guide](delivery-service.md) covers the private
+registry and opt-in service. The [command worker guide](command-worker.md)
+describes the Linux adapter, including the need for external sandboxing,
+credential isolation and verified native accounts.
+
+Follow the [handover procedure](HANDOVER.md) before live use. Match live inputs
+read-only, preserve earlier receipts, decisions and holds, verify operational
+limits, and independently review and test the frozen delivery release. Obtain
+explicit activation authority for each named project and exact tested revision.
+Human acceptance binds the exact tested outcome. Inhibit the old writer before
+starting its replacement. On rollback, fence the new writer and reconcile
+outstanding effects before restoring the previous one.

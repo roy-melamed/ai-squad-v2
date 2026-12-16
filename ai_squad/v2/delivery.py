@@ -1,0 +1,682 @@
+"""Project-bound worker lifecycle and evidence delivery."""
+
+from contextlib import contextmanager
+from copy import deepcopy
+import fcntl
+from hashlib import sha256
+import json
+import math
+import os
+
+from .live_ledger import Ledger
+
+
+_TERMINAL = ("pass", "fail", "refused")
+_WORK = ("assess", "repair", "review", "test")
+_LOCAL = ("freeze", "input", "decision", "investigation", "policy-hold")
+_ACTIONS = (*_WORK, "provision", "retire", "project")
+
+
+def _encode(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _key(*values):
+    return sha256(_encode(values).encode()).hexdigest()
+
+
+def _text(value):
+    return type(value) is str and bool(value.strip()) and value == value.strip() and value.isprintable()
+
+
+def _matches(value, expected):
+    return isinstance(value, dict) and all(key in value and _encode(value[key]) == _encode(item)
+                                           for key, item in expected.items())
+
+
+def _integer(value):
+    return type(value) is int and value >= 0
+
+
+class DeliveryLedger(Ledger):
+    """Dedicated delivery journal. Provision its directory before enabling a writer."""
+
+    def __init__(self, root, project, *, existing=False):
+        super().__init__(root, project, existing=existing)
+
+    @contextmanager
+    def scan_lock(self):
+        fd = os.open(str(self.path) + ".scan", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(fd)
+
+
+def _config(config, ledger):
+    fields = ("project", "repository", "approval", "generation", "human", "coordinator")
+    limits = ("max_repairs", "capacity", "next_check_seconds", "investigation_seconds")
+    if (not all(_text(config.get(key)) for key in fields)
+            or not all(_integer(config.get(key)) for key in limits)
+            or type(config.get("require_manifest", False)) is not bool
+            or config["project"] != ledger.project):
+        raise ValueError("invalid delivery project, authorization or limits")
+
+
+def _snapshot(page, config):
+    if not _matches(page, {**{key: config[key] for key in ("project", "repository")}, "complete": True}):
+        raise ValueError("unverified tracker snapshot")
+    if not _text(page.get("watermark")) or not isinstance(page.get("outcomes"), list):
+        raise ValueError("incomplete tracker snapshot")
+    outcomes = {}
+    for item in page["outcomes"]:
+        if (not isinstance(item, dict) or not all(_text(item.get(key)) for key in
+                ("id", "revision", "criterion", "expected", "owner", "source"))
+                or not all(type(item.get(key)) is bool for key in ("authorized", "held", "dependencies_ready"))
+                or item["id"] in outcomes or not isinstance(item.get("replies"), list)
+                or (item.get("projection") is not None and not isinstance(item["projection"], dict))):
+            raise ValueError("invalid or duplicate outcome")
+        question = item.get("question")
+        if question is not None and (
+            not isinstance(question, dict)
+            or not all(_text(question.get(key)) for key in ("id", "recommendation", "tradeoff", "waiting"))
+        ):
+            raise ValueError("invalid question")
+        outcomes[item["id"]] = item
+    return outcomes
+
+
+def _authorized(checks, config, page):
+    approval = checks.authorize(deepcopy(config), deepcopy(page))
+    return _matches(approval, {
+        "verified": True, "writer": True,
+        **{key: config[key] for key in ("project", "repository", "approval", "generation")},
+    }) and _text(approval.get("evidence"))
+
+
+def _binding(value, config, phase, excluded):
+    return (
+        _matches(value, {"project": config["project"], "repository": config["repository"], "verified": True})
+        and all(_text(value.get(key)) for key in ("worker", "session", "lease", "principal"))
+        and value["principal"] not in excluded and isinstance(value.get("capabilities"), list)
+        and all(_text(action) for action in value["capabilities"]) and phase in value["capabilities"]
+    )
+
+
+def _terminal(receipt):
+    return receipt is not None and receipt["status"] in _TERMINAL
+
+
+class _Cycle:
+    def __init__(self, config, ledger, tracker, worker, checks, now, report):
+        self.config = config
+        self.ledger = ledger
+        self.tracker = tracker
+        self.worker = worker
+        self.checks = checks
+        self.now = now
+        self.report = report
+        self.jobs = {job["id"]: (job, receipt) for job, receipt in ledger.rows()}
+        foreign = [job for job, _ in self.jobs.values()
+                   if job["action"] not in (*_ACTIONS, *_LOCAL)
+                   or job["packet"].get("repository") != config["repository"]
+                   or "generation" not in job["packet"]]
+        if foreign:
+            raise ValueError("ledger contains incompatible project operations")
+
+    def _job(self, item, action, revision, worker, identity, **packet):
+        config = self.config
+        return {
+            "id": _key(config["project"], config["repository"], config["generation"],
+                       item["id"], item["criterion"], action, identity),
+            "project": config["project"], "outcome": item["id"], "criterion": item["criterion"],
+            "revision": revision, "worker": worker, "action": action,
+            "packet": {
+                "repository": config["repository"], "generation": config["generation"],
+                "input_revision": item["revision"], "operation": action, **packet,
+            },
+        }
+
+    def _records(self, item, action=None, current=True):
+        return [
+            (job, receipt) for job, receipt in self.jobs.values()
+            if job["outcome"] == item["id"] and (action is None or job["action"] == action)
+            and (not current or job["packet"]["generation"] == self.config["generation"])
+        ]
+
+    def _hold(self, item, reason):
+        finding = f'{item["id"]}: {reason}'
+        if finding not in self.report["held"]:
+            self.report["held"].append(finding)
+
+    def _record(self, job):
+        existing = self.jobs.get(job["id"])
+        if existing is not None:
+            return existing[0] == job
+        if not self.ledger.reserve(job):
+            raise RuntimeError("delivery reservation conflict")
+        self.jobs[job["id"]] = (job, None)
+        return True
+
+    def _observe(self, job, receipt):
+        action, packet = job["action"], job["packet"]
+        if not isinstance(receipt, dict):
+            return False
+        if receipt.get("status") == "pass":
+            if action == "provision":
+                binding = receipt.get("binding")
+                if (not _binding(binding, self.config, packet["phase"], packet["exclude"])
+                        or not self._fresh(binding, job["id"])):
+                    return False
+            if action == "project" and not _matches(receipt, {"observed": packet["intent"]}):
+                return False
+            if action == "repair" and (
+                not _text(receipt.get("candidate")) or receipt["candidate"] == job["revision"]
+                or receipt["candidate"] in packet["exclude_revisions"]
+            ):
+                return False
+        if action in (*_WORK, "retire") and not _matches(receipt, {
+            key: packet["binding"][key] for key in ("session", "lease")
+        }):
+            return False
+        if not self.ledger.observe(job, receipt):
+            return False
+        self.jobs[job["id"]] = (job, deepcopy(receipt))
+        self.report["reconciled"].append(job["id"])
+        return True
+
+    def _effect(self, job, invoke, *, preflight=None):
+        if job["id"] in self.jobs:
+            return
+        page = deepcopy(self.tracker.read())
+        current = _snapshot(page, self.config).get(job["outcome"])
+        if current != self.current_item or not _authorized(self.checks, self.config, page):
+            self._hold({"id": job["outcome"]}, "current observation or authorization changed")
+            return
+        if preflight is not None and not preflight():
+            self._hold({"id": job["outcome"]}, "frozen integration evidence changed before delivery")
+            return
+        if not self._record(job):
+            return
+        self.report["sent"].append(job["id"])
+        try:
+            receipt = invoke(deepcopy(job))
+            if not self._observe(job, receipt):
+                self._hold({"id": job["outcome"]}, job["action"] + " receipt unresolved")
+        except Exception:
+            self.report["errors"].append(job["id"] + ": uncertain " + job["action"])
+            self._hold({"id": job["outcome"]}, job["action"] + " receipt unresolved")
+
+    def recover(self):
+        for job, receipt in list(self.jobs.values()):
+            if job["action"] in _LOCAL or _terminal(receipt):
+                continue
+            adapter = self.tracker if job["action"] == "project" else self.worker
+            try:
+                if self._observe(job, adapter.readback(deepcopy(job))):
+                    continue
+            except Exception:
+                self.report["errors"].append(job["id"] + ": readback unavailable")
+            self._hold({"id": job["outcome"]}, job["action"] + " receipt unresolved")
+
+    def _fresh(self, binding, own=None):
+        for job, receipt in self.jobs.values():
+            if job["id"] == own:
+                continue
+            prior = job["packet"].get("binding") or (receipt or {}).get("binding")
+            if prior and (prior["session"] == binding["session"] or prior["lease"] == binding["lease"]):
+                return False
+        return True
+
+    def _active_leases(self):
+        leases = set()
+        retired = set()
+        unresolved = 0
+        for job, receipt in self.jobs.values():
+            action = job["action"]
+            if action == "provision" and not _terminal(receipt):
+                unresolved += 1
+            binding = job["packet"].get("binding") or (receipt or {}).get("binding")
+            if binding:
+                leases.add(binding["lease"])
+                if action == "retire" and receipt and receipt["status"] == "pass":
+                    retired.add(binding["lease"])
+        return unresolved + len(leases - retired)
+
+    def _freeze(self, item):
+        freeze = self._job(item, "freeze", self.config["approval"], "local", "criteria",
+                           expected=item["expected"], approval=self.config["approval"])
+        # The first input revision is provenance, while subsequent inputs may change.
+        frozen = self._records(item, "freeze")
+        if frozen:
+            previous = frozen[0][0]
+            if (previous["criterion"] != item["criterion"]
+                    or previous["packet"]["expected"] != item["expected"]
+                    or previous["packet"]["approval"] != self.config["approval"]):
+                return False
+        elif not self._record(freeze):
+            return False
+        inputs = self._records(item, "input")
+        if inputs and inputs[-1][0]["revision"] == item["revision"]:
+            return True
+        if any(job["revision"] == item["revision"] for job, _ in inputs):
+            return False
+        return self._record(self._job(item, "input", item["revision"], "local", item["revision"]))
+
+    def _matching_replies(self, item, question_id, revision, allowed):
+        return [
+            reply for reply in item["replies"]
+            if _matches(reply, {"verified": True, "author": self.config["human"],
+                                "revision": revision, "question": question_id})
+            and reply.get("edited", False) is False and _text(reply.get("id"))
+            and reply.get("decision") in allowed
+        ]
+
+    def _decisions_current(self, item):
+        for job, _ in self._records(item, "decision"):
+            packet = job["packet"]
+            if packet["input_revision"] != item["revision"]:
+                continue
+            original = packet["reply"]
+            allowed = ("proceed",) if original["decision"] == "proceed" else ("accept", "reject")
+            matching = self._matching_replies(item, original["question"], original["revision"], allowed)
+            by_id = [reply for reply in item["replies"] if isinstance(reply, dict)
+                     and reply.get("id") == original["id"]]
+            if (not matching or any(reply != original for reply in matching)
+                    or not by_id or any(reply != original for reply in by_id)):
+                return False
+            if original["decision"] == "proceed" and (
+                not item.get("question") or item["question"]["id"] != original["question"]
+                or packet.get("question", item["question"]) != item["question"]
+            ):
+                return False
+        return True
+
+    def _decision(self, item, question, revision, allowed):
+        candidates = {}
+        for reply in self._matching_replies(item, question["id"], revision, allowed):
+            if reply["id"] in candidates and candidates[reply["id"]] != reply:
+                return "conflict"
+            if any(isinstance(other, dict) and other.get("id") == reply["id"] and other != reply
+                   for other in item["replies"]):
+                return "conflict"
+            candidates[reply["id"]] = reply
+        if not candidates:
+            return None
+        if len(candidates) != 1:
+            return "conflict"
+        reply = next(iter(candidates.values()))
+        job = self._job(item, "decision", revision, self.config["human"],
+                        [question["id"], revision], reply=reply, question=question)
+        stored = self.jobs.get(job["id"])
+        if stored and stored[0]["packet"].get("question", question) == question:
+            return reply["decision"] if stored[0]["packet"]["reply"] == reply else "conflict"
+        if not self._record(job):
+            return "conflict"
+        return reply["decision"]
+
+    def _policy_held(self, item):
+        history = self._records(item, "policy-hold", current=False)
+        previous = history[-1][0] if history else None
+        if previous and previous["packet"]["held"] and previous["revision"] != item["revision"]:
+            return True
+        if item["held"] or previous:
+            if previous is None or previous["packet"]["held"] != item["held"]:
+                self._record(self._job(item, "policy-hold", item["revision"], "local",
+                                       len(history), held=item["held"]))
+        return item["held"]
+
+    def _investigation(self, item, job, reason):
+        record = self._job(item, "investigation", job["revision"], "local", job["id"],
+                           work=job["id"], reason=reason, owner=self.config["coordinator"],
+                           deadline=self.now + self.config["investigation_seconds"],
+                           next_check=self.now + self.config["next_check_seconds"])
+        if record["id"] not in self.jobs:
+            self._record(record)
+        packet = self.jobs[record["id"]][0]["packet"]
+        return {key: packet[key] for key in ("owner", "deadline", "next_check")}
+
+    def _phase_record(self, item, action, phase, attempt):
+        for job, receipt in self._records(item, action):
+            packet = job["packet"]
+            if (packet["input_revision"], packet["phase"], packet["attempt"]) == (
+                item["revision"], phase, attempt,
+            ):
+                return job, receipt
+        return None, None
+
+    def _start_work(self, item, phase, attempt, candidate, excluded, references, integration, revisions, review):
+        provision, found = self._phase_record(item, "provision", phase, attempt)
+        if provision:
+            if not _terminal(found):
+                return "provision receipt unresolved"
+            if found["status"] != "pass":
+                return "provision " + found["status"]
+            binding = found["binding"]
+        elif self._active_leases() >= self.config["capacity"]:
+            return "worker capacity unavailable"
+        else:
+            binding = None
+
+        available = self.worker.discover(self.config["project"], self.config["repository"])
+        if not isinstance(available, list) or any(not isinstance(row, dict) for row in available):
+            return "invalid discovery"
+        sessions = [row.get("session") for row in available]
+        leases = [row.get("lease") for row in available]
+        eligible = [
+            row for row in available
+            if _binding(row, self.config, phase, excluded)
+            and sessions.count(row["session"]) == 1 and leases.count(row["lease"]) == 1
+        ]
+        if binding is not None:
+            if binding not in eligible or not self._fresh(binding, provision["id"]):
+                return "provisioned binding missing, stale or reused"
+        else:
+            binding = next((row for row in sorted(eligible, key=lambda row: (
+                row["principal"], row["worker"], row["session"],
+            )) if self._fresh(row)), None)
+        identity = [item["revision"], phase, attempt]
+        packet = {
+            "phase": phase, "attempt": attempt, "exclude": sorted(excluded),
+            "expected": item["expected"], "references": references,
+            "exclude_revisions": revisions, "integration": integration,
+        }
+        if provision is not None and (
+            provision["revision"] != candidate or not _matches(provision["packet"], packet)
+        ):
+            return "provisioned scope or evidence changed"
+        preflight = None
+        if phase == "test":
+            def preflight():
+                proof = self._proof(item, review["revision"], review)
+                return _encode(proof) == _encode(integration)
+
+        if binding is None:
+            available = getattr(self.worker, "available", None)
+            if available is not None and available(
+                self.config["project"], self.config["repository"], phase, sorted(excluded),
+            ) is not True:
+                return "worker capacity or capability unavailable"
+            job = self._job(item, "provision", candidate, "provisioner", identity, **packet)
+            self._effect(job, self.worker.provision, preflight=preflight)
+        else:
+            job = self._job(item, phase, candidate, binding["worker"], identity, **packet,
+                            binding=binding)
+            self._effect(job, lambda reserved: self.worker.send(reserved, reserved["packet"]),
+                         preflight=preflight)
+        return None
+
+    def _retirement(self, item, job, run):
+        packet = job["packet"]
+        action = self._job(item, "retire", job["revision"], job["worker"], job["id"],
+                           phase=packet["phase"], attempt=packet["attempt"],
+                           binding=packet["binding"], work=job["id"])
+        previous = self.jobs.get(action["id"])
+        if previous and previous[1] and previous[1]["status"] == "pass":
+            return None
+        if run and previous is None:
+            self._effect(action, self.worker.retire)
+        return "retire" if previous is None or not _terminal(previous[1]) else "held"
+
+    def _proof(self, item, candidate, review):
+        try:
+            proof = self.checks.integration(
+                deepcopy(self.config), deepcopy(item), candidate, deepcopy(review),
+            )
+        except Exception:
+            return None
+        if (not _matches(proof, {
+            "verified": True, "project": self.config["project"], "repository": self.config["repository"],
+            "outcome": item["id"], "revision": candidate, "review": review["native_id"],
+            "baseline": item["revision"],
+            "checks": "pass", "protected": True,
+        }) or not all(_text(proof.get(key)) for key in ("baseline", "frozen", "evidence"))):
+            return None
+        if self.config.get("require_manifest", False) or "manifest" in proof or "digest" in proof:
+            manifest = proof.get("manifest")
+            if (not _matches(manifest, {"head": candidate, "baseline": proof["baseline"],
+                                        "frozen": proof["frozen"]})
+                    or proof.get("digest") != sha256(_encode(manifest).encode()).hexdigest()):
+                return None
+        return proof
+
+    def _retire_stale(self, item, records, run):
+        for job, receipt in records:
+            action, packet = job["action"], job["packet"]
+            stale = (packet["input_revision"] != item["revision"]
+                     or packet["generation"] != self.config["generation"])
+            if not _terminal(receipt):
+                continue
+            if action in _WORK and (stale or receipt["status"] == "refused"):
+                if packet["generation"] != self.config["generation"]:
+                    # The original grant owns its cleanup authority.
+                    continue
+                original = {**item, "revision": packet["input_revision"], "criterion": job["criterion"]}
+                if self._retirement(original, job, run):
+                    return True
+            if action == "provision" and stale and receipt["status"] == "pass":
+                binding = receipt["binding"]
+                if any(other["action"] in _WORK and other["packet"]["binding"] == binding
+                       for other, _ in records):
+                    continue
+                if packet["generation"] != self.config["generation"]:
+                    continue
+                original = {**item, "revision": packet["input_revision"], "criterion": job["criterion"]}
+                provisioned = {**job, "worker": binding["worker"], "packet": {**packet, "binding": binding}}
+                if self._retirement(original, provisioned, run):
+                    return True
+        return False
+
+    def _view(self, item, state, next_action, candidate=None, last=None, question=None, owner=None):
+        if last is None:
+            results = [
+                receipt["evidence"] for job, receipt in self._records(item)
+                if job["action"] in _WORK and job["packet"]["input_revision"] == item["revision"]
+                and _terminal(receipt)
+            ]
+            last = results[-1] if results else None
+        return {
+            "state": state, "owner": owner or self.config["coordinator"],
+            "candidate": candidate or item["revision"], "last_result": last,
+            "next_action": next_action, "question": question,
+        }
+
+    def _stalled_view(self, item, records):
+        stalled = getattr(self.worker, "stalled", None)
+        for job, receipt in records:
+            if (job["action"] not in _WORK or not receipt or receipt["status"] != "received"
+                    or job["packet"]["generation"] != self.config["generation"]):
+                continue
+            watched = any(prior["action"] == "investigation" and prior["packet"]["work"] == job["id"]
+                          for prior, _ in records)
+            if watched or (callable(stalled) and stalled(deepcopy(job)) is True):
+                reason = "acknowledged worker stalled"
+                original = {**item, "revision": job["packet"]["input_revision"], "criterion": job["criterion"]}
+                view = self._view(item, "investigation", reason, candidate=job["revision"])
+                return {**view, **self._investigation(original, job, reason)}
+        return None
+
+    def _evaluation(self, item, run):
+        view = lambda state, action, **fields: self._view(item, state, action, **fields)
+        policy_held = self._policy_held(item)
+        if not item["authorized"] or policy_held or not item["dependencies_ready"]:
+            return view("held", "policy or dependency hold")
+        if not self._freeze(item):
+            return view("held", "changed approval, criterion or stale input")
+
+        records = self._records(item, current=False)
+        if not self._decisions_current(item):
+            return view("held", "consumed reply missing, changed or conflicting", owner=self.config["human"])
+        stalled_view = self._stalled_view(item, records)
+        if stalled_view is not None:
+            return stalled_view
+        if any(job["action"] == "investigation" and job["packet"]["reason"] == "bounded correction exhausted"
+               and job["packet"]["generation"] == self.config["generation"]
+               and job["packet"]["input_revision"] != item["revision"] for job, _ in records):
+            return view("held", "prior bounded correction exhausted")
+        if any(job["action"] in _ACTIONS and not _terminal(receipt)
+               and (job["packet"]["input_revision"] != item["revision"]
+                    or job["packet"]["generation"] != self.config["generation"])
+               for job, receipt in records):
+            return view("held", "prior operation requires readback")
+        if any(job["action"] == "project" and (not _terminal(receipt) or receipt["status"] != "pass")
+               for job, receipt in records):
+            return view("held", "tracker mutation requires reconciliation")
+        if self._retire_stale(item, records, run):
+            return view("held", "prior worker retirement")
+        if any(receipt and receipt["status"] == "refused" and job["action"] in _ACTIONS
+               for job, receipt in records):
+            return view("held", "durable refusal")
+
+        question = item.get("question")
+        if question:
+            decision = self._decision(item, question, item["revision"], ("proceed",))
+            if decision != "proceed":
+                return view("held" if decision == "conflict" else "decision", "human reply",
+                            question=question, owner=self.config["human"])
+
+        candidate = item["revision"]
+        revisions = [candidate]
+        references = []
+        producers = set()
+        verifiers = set()
+        phase, attempt, last, review = "assess", 0, None, None
+        while True:
+            integration = None
+            if phase == "test":
+                integration = self._proof(item, candidate, review)
+                if integration is None:
+                    return view("held", "current CI and protected integration", candidate=candidate, last=last)
+                candidate = integration["frozen"]
+                if candidate not in revisions:
+                    revisions.append(candidate)
+            job, receipt = self._phase_record(item, phase, phase, attempt)
+            if job is None:
+                provision, proof = self._phase_record(item, "provision", phase, attempt)
+                if provision and (not _terminal(proof) or proof["status"] != "pass"):
+                    return view("held", "provision readback", candidate=candidate, last=last)
+                if run:
+                    reason = self._start_work(
+                        item, phase, attempt, candidate, verifiers if phase == "repair" else producers,
+                        references, integration, revisions, review,
+                    )
+                    if reason:
+                        self._hold(item, reason)
+                        return view("held", reason, candidate=candidate, last=last)
+                return view("open", phase, candidate=candidate, last=last, owner=item["owner"])
+            if job["revision"] != candidate:
+                return view("held", "candidate mismatch", candidate=candidate, last=last)
+            if not _terminal(receipt):
+                acknowledged = receipt is not None and receipt["status"] == "received"
+                return view("active" if acknowledged else "held", phase if acknowledged else "worker readback",
+                            candidate=candidate, last=last, owner=job["worker"] if acknowledged else None)
+
+            last = receipt["evidence"]
+            retire = self._retirement(item, job, run)
+            if retire:
+                return view("held" if retire == "held" else "open", retire, candidate=candidate, last=last)
+            if receipt["status"] == "refused":
+                return view("held", "worker refusal", candidate=candidate, last=last)
+            references = [*references, last]
+            principal = job["packet"]["binding"]["principal"]
+            if phase != "assess":
+                producers.add(principal)
+            if phase in ("review", "test"):
+                verifiers.add(principal)
+            if receipt["status"] == "fail":
+                if attempt >= self.config["max_repairs"]:
+                    reason = "bounded correction exhausted"
+                    return {**view("investigation", reason, candidate=candidate, last=last),
+                            **self._investigation(item, job, reason)}
+                attempt += 1
+                phase = "repair"
+                # Repair can use the implementer again. Independent review and test
+                # exclude every prior producer regardless of its worker label.
+                continue
+            if phase == "repair":
+                candidate = receipt["candidate"]
+                revisions.append(candidate)
+                phase = "review"
+                continue
+            if phase == "review":
+                review = receipt
+                phase = "test"
+                continue
+            if phase == "test" and _encode(job["packet"]["integration"]) != _encode(integration):
+                return view("held", "frozen integration evidence changed", candidate=candidate, last=last)
+            question = {
+                "id": _key(item["id"], item["criterion"], candidate, self.config["generation"], last),
+                "recommendation": "Accept the verified candidate",
+                "tradeoff": "Review the candidate evidence",
+                "waiting": "Acceptance remains open",
+            }
+            decision = self._decision(item, question, candidate, ("accept", "reject"))
+            if decision == "accept":
+                return view("accepted", "none", candidate=candidate, last=last, owner=self.config["human"])
+            if decision in ("reject", "conflict"):
+                return view("held", "rejected evidence" if decision == "reject" else "conflicting replies",
+                            candidate=candidate, last=last, owner=self.config["human"])
+            return view("acceptance", "human acceptance", candidate=candidate, last=last,
+                        question=question, owner=self.config["human"])
+
+    def _project(self, item, view):
+        if any(not _terminal(receipt) or receipt["status"] != "pass"
+               for _, receipt in self._records(item, "project", current=False)):
+            return
+        # Time is recorded only when the semantic projection changes.
+        current = item.get("projection")
+        if current is not None and all(current.get(key) == value for key, value in view.items()):
+            return
+        generation = [item["revision"], item["source"], view]
+        intent = {
+            "project": self.config["project"], "outcome": item["id"],
+            "revision": item["revision"], "source": item["source"],
+            "projection": {**view, "next_check": self.now + self.config["next_check_seconds"]},
+        }
+        if "next_check" in view:
+            intent["projection"]["next_check"] = view["next_check"]
+        job = self._job(item, "project", item["revision"], "tracker", generation, intent=intent)
+        self._effect(job, lambda reserved: self.tracker.apply(reserved, reserved["packet"]["intent"]))
+
+    def run(self, outcomes):
+        self.recover()
+        for item in sorted(outcomes.values(), key=lambda value: value["id"]):
+            self.current_item = item
+            try:
+                view = self._evaluation(item, run=True)
+                if view["state"] == "open":
+                    view = self._evaluation(item, run=False)
+                self.report["outcomes"][item["id"]] = view
+                projection = item.get("projection")
+                next_check = (projection or {}).get("next_check")
+                if (type(next_check) in (int, float) and self.now >= next_check
+                        and projection.get("state") != "accepted"):
+                    self.report["overdue"].append(item["id"])
+                if item["authorized"] and not self._policy_held(item) and item["dependencies_ready"]:
+                    self._project(item, view)
+            except Exception:
+                self._hold(item, "adapter or journal evidence unavailable")
+                self.report["errors"].append(item["id"] + ": could not evaluate safely")
+
+
+def scan_once(config, ledger, tracker, worker, checks, clock):
+    """Reconcile once, then advance eligible outcomes under an exclusive scan lock."""
+    _config(config, ledger)
+    now = clock()
+    if type(now) not in (int, float) or not math.isfinite(now) or now < 0:
+        raise ValueError("invalid clock")
+    report = {"project": config["project"], "watermark": None, "sent": [], "reconciled": [],
+              "held": [], "errors": [], "overdue": [], "outcomes": {}}
+    try:
+        with ledger.scan_lock():
+            page = deepcopy(tracker.read())
+            outcomes = _snapshot(page, config)
+            report["watermark"] = page["watermark"]
+            if not _authorized(checks, config, page):
+                report["errors"].append("project authorization or writer verification missing")
+                return report
+            _Cycle(config, ledger, tracker, worker, checks, now, report).run(outcomes)
+    except (OSError, ValueError, TypeError, KeyError):
+        report["errors"].append("scan unavailable or already running")
+    return report

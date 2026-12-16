@@ -1,4 +1,4 @@
-"""Produce a single verdict for the matched benchmark AND isolated pilot gates."""
+"""Verify the matched benchmark and required isolated toolkit gates."""
 
 from pathlib import Path
 import json
@@ -27,6 +27,51 @@ REQUIRED = {
 }
 
 
+DELIVERY_REQUIRED = {
+    "delivery_full_loop":
+        "test_delivery_service.Supervisor.test_delivery_supervisor_restart_full_loop_and_protected_acceptance",
+    "delivery_read_only_shadow":
+        "test_delivery_service.Supervisor.test_read_only_shadow_and_changed_watermark",
+    "delivery_revocation":
+        "test_delivery_service.Supervisor.test_revocation_after_reservation_never_launches_or_retries",
+    "delivery_history_holds":
+        "test_delivery_service.Supervisor.test_hold_survives_unenrollment_and_reenrollment",
+    "delivery_stalled_investigation":
+        "test_delivery.DeliveryTests.test_stalled_ack_is_one_investigation_and_overdue_does_not_write",
+    "delivery_consumed_reply":
+        "test_delivery.DeliveryTests.test_consumed_reply_is_checked_again_for_edits_removal_and_conflict",
+    "delivery_bound_manifest":
+        "test_delivery.DeliveryTests.test_manifest_bound_during_provision_and_actual_test",
+    "integration_frozen_revision":
+        "test_integration.Integration.test_exact_protected_merge_freezes_distinct_test_revision",
+    "integration_independent_review":
+        "test_integration.Integration.test_crossed_or_stale_review_receipts_fail_before_network",
+    "integration_merge_checks":
+        "test_integration.Integration.test_pr_only_checks_do_not_attest_to_the_stage_merge",
+    "integration_effective_protection":
+        "test_integration.Integration.test_rulesets_require_all_equivalent_controls_after_classic_404",
+    "worker_restart_no_replay":
+        "test_ephemeral.Leases.test_restart_after_ack_does_not_restart_or_resend",
+    "worker_stalled_ack":
+        "test_ephemeral.Leases.test_stalled_worker_ack_does_not_establish_completion",
+    "worker_exact_checkout":
+        "test_command_worker.CommandWorker.test_offline_repair_supplies_a_separate_read_only_checkout_for_review",
+    "worker_native_identity":
+        "test_command_worker.CommandWorker.test_recycled_native_session_cannot_acknowledge",
+    "worker_submitted_review":
+        "test_command_worker.CommandWorker.test_review_cannot_pass_with_free_text_as_evidence",
+    "tracker_lost_write":
+        "test_delivery_jira.DeliveryJiraTests.test_atomic_change_lost_response_and_restart_readback",
+    "tracker_bound_reply":
+        "test_delivery_jira.DeliveryJiraTests.test_only_exact_plain_unedited_human_reply_after_bound_prompt",
+    "tracker_human_transition":
+        "test_delivery_jira.DeliveryJiraTests.test_accept_only_exact_candidate_and_no_human_transition",
+    "tracker_partial_oauth_write":
+        "test_delivery_jira.DeliveryJiraTests.test_oauth_interrupted_after_transition_stays_pending",
+    "tracker_incomplete_history":
+        "test_delivery_jira.DeliveryJiraTests.test_unconfirmed_dependencies_and_incomplete_history_never_advance",
+}
+
 class Evidence(unittest.TextTestResult):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -37,11 +82,21 @@ class Evidence(unittest.TextTestResult):
         super().addSuccess(test)
 
 
+def gate_results(successes):
+    gates = {
+        name: sorted(case for case in successes if case.endswith("." + method))
+        for name, method in REQUIRED.items()
+    }
+    gates.update({
+        name: [case] if case in successes else [] for name, case in DELIVERY_REQUIRED.items()
+    })
+    return gates
+
+
 def verify():
     suite = unittest.defaultTestLoader.discover(str(Path(__file__).resolve().parent / "tests"))
     result = unittest.TextTestRunner(resultclass=Evidence).run(suite)
-    gates = {name: [case for case in sorted(result.successes) if case.endswith("." + method)]
-             for name, method in REQUIRED.items()}
+    gates = gate_results(result.successes)
     benchmark = run_pilot()
     passed = (result.wasSuccessful() and not result.skipped
               and all(len(checks) == 1 for checks in gates.values()) and benchmark["passed"])

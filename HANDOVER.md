@@ -2,7 +2,38 @@
 
 One long-running process visits the projects in a private registry. It reconciles outstanding work, then selects a new check based on an approved criterion, unsatisfied evidence, the responsible capability and capacity. It uses no standing chain of agent roles. A project with a failed connection yields to the next one. A different transport can implement the same snapshot, capability, send and receipt contracts. The pilot and its frozen comparison code can be left out of a live installation.
 
-## What the first live connection can do
+## Opt-in delivery supervisor
+
+Use [delivery-service.md](delivery-service.md) for the delivery registry,
+shadow command, journal initialization, activation grant and service commands.
+The [delivery engine](DELIVERY.md) routes by capability and binds each
+disposable worker to one reservation, project and exact revision. Require
+independent principals for implementation, review and frozen-candidate
+testing across harnesses. The [command worker](command-worker.md) is a Linux
+option with pinned executables and externally enforced sandbox and credential
+isolation.
+
+Delivery can assess, route bounded repair and review, verify current CI and
+protected integration evidence, independently test the frozen integration
+revision, and project confirmed results. The GitHub evidence adapter reads
+existing review, protection, merge and check records. Human acceptance of the
+tested artifact and approval of the delivery supervisor's activation remain
+separate. Preserve held work, refusals, historical replies and uncertain
+receipts. Retain the old writer's state and prove rollback under exclusive
+ownership.
+
+Before switching, compare the same observed watermark and reconcile any
+differences or uncertain effects. Check which fields and prior effects the
+selected shadow mode covers. Collect independent evidence for anything outside
+that comparison, including native approvals, permissions, candidate and branch
+policy, worker isolation and representative headroom. Use a fresh grant for
+the tested package, private binding, project and generation. An assessment-era
+grant is scoped to the assessment service.
+
+## Predecessor assessment service
+
+The configuration and commands below describe the assessment service retained
+for comparison and rollback.
 
 The live policy accepts a bounded, read-only evidence check from an approved project binding. It requires a newly posted, exact question from the configured service account or a single fresh, unedited, matching request from the owner. The worker receives the pinned check and its reservation. Tracker text never becomes executable instructions. It can report a finding, a failed check or a hold. The service posts one attributed result with evidence references and verifies the new comment through a separate read. It preserves the board stage and ownership. Implementation, acceptance, spending, promotion and deployment need their own authority. The command does not interpret a general chat or a changed ticket as permission for these operations.
 
@@ -16,7 +47,7 @@ Keep a private directory (mode 0700) outside all repositories. Give the registry
 - `native` binds worker capabilities to distinct live sessions, workspaces, terminals, panes and roots. Replacing a session requires checking previous receipts before rebinding.
 - `policy` specifies project, holds, human-only stages, verified completed dependencies and routes. Each route binds immutable issue ID, previous comment IDs, expected links, prerequisites, stages, approved evidence files and optional clean commit, capability owner, criterion and fixed check. Unknown statuses, unverified prerequisites and ambiguous replies cannot dispatch.
 
-## Compare and switch
+## Assessment service comparison and switch
 
 Run `python3 -B -m ai_squad.v2.service shadow /absolute/private/registry.json` from the frozen source tree. Inspect the watermark, access, decisions, verified routes, proposals and capabilities for each project. The comparison has no send or tracker write. A successful command alone does not establish readiness. Require independent review, passing current checks, immutable verification, spare host capacity and tested recovery. Show the exact candidate and evidence before requesting authorization.
 
