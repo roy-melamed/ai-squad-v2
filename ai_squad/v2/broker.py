@@ -1,4 +1,4 @@
-"""A single, bounded round-robin scheduler for isolated fixture scans."""
+"""A single, bounded round-robin scheduler for private scheduler roots."""
 from bisect import bisect_left
 from contextlib import closing, contextmanager
 import fcntl
@@ -36,7 +36,7 @@ def control(root, enabled):
         return True
 
 
-def run_cycle(root, projects, callback, *, capacity=1):
+def run_cycle(root, projects, callback, *, capacity=1, drain=False):
     """Admit up to capacity projects reporting sends, visiting each project at most once.
 
     Each callback runs one bounded scan and retains responsibility for worker
@@ -59,13 +59,14 @@ def run_cycle(root, projects, callback, *, capacity=1):
         start = bisect_left(keys, cursor)
         queue = keys[start:] + keys[:start]
         for index, project in enumerate(queue):
-            if not capacity:
+            if not capacity and not drain:
                 break
-            result["next"] = queue[(index + 1) % len(queue)]
-            db.execute("UPDATE rotation SET cursor=? WHERE id=1", (result["next"],))
+            if capacity:
+                result["next"] = queue[(index + 1) % len(queue)]
+                db.execute("UPDATE rotation SET cursor=? WHERE id=1", (result["next"],))
             result["order"].append(project)
             try:
-                report = callback(project)
+                report = callback(project, capacity) if drain else callback(project)
                 if not isinstance(report, dict) or report.get("project") != project:
                     raise ValueError("unverified project report")
                 result["reports"][project] = report

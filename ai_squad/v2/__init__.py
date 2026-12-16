@@ -1,4 +1,4 @@
-"""Isolated AI Squad V2 fixture scheduler."""
+"""AI Squad V2 policy and scheduler."""
 
 from .core import Store, make_config, scan_once, select
 

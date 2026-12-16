@@ -2,7 +2,7 @@
 
 What should an AI system do when the software already meets the specification? Try the last-seat experiment. Two customers request the last reservation at the same instant. One implementation grants it twice. The other needs no change.
 
-This repository is an **isolated pilot**. The scheduler, SQLite journals, concurrent booking requests and lost-response recovery run locally. The approvals, Jira service, model replies, integration checks and worker identities are fixtures. There is no live deployment command or API key requirement. The package uses the Python standard library and POSIX file locks. Use Python 3.10 or later on Linux or macOS.
+The **isolated pilot** runs separately from the [live handover service](HANDOVER.md). The scheduler, SQLite journals, concurrent booking requests and lost-response recovery run locally. The approvals, Jira service, model replies, integration checks and worker identities are fixtures. The examples require no credentials. The package uses the Python standard library and POSIX file locks. Use Python 3.10 or later on Linux or macOS.
 
 ## Compare the workflows
 

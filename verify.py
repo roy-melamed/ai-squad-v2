@@ -9,6 +9,10 @@ from ai_squad.v2.pilot import run_pilot
 
 
 REQUIRED = {
+    "live_recovery": "test_lost_worker_and_tracker_ack_recover_without_replay",
+    "live_fence": "test_rollback_cannot_overlap_and_keeps_receipts",
+    "live_isolation": "test_scan_drains_all_projects_on_outage_and_full_capacity",
+    "handover_checkpoint": "test_only_scan_nonce_is_ignored",
     "restart_and_outage": "test_process_exit_after_worker_commit_and_independent_alert",
     "stall": "test_stalled_ack_moves_to_readback_and_late_result_advances_once",
     "coordinator": "test_coordinator_refusal_does_not_starve_independent_project",
