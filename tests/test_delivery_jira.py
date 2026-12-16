@@ -41,6 +41,7 @@ class DeliveryJiraTests(unittest.TestCase):
                                        held="20", investigation="20"), human_only=["24"],
                            transitions={"20": {"21": "30", "22": "31", "23": "32"}, "21": {"20": "33"}})
         self.done = self.empty_screen = False
+        self.terminal_targets = set()
         self.ledger = None
         self.changes = []
         self.grants = []
@@ -51,6 +52,7 @@ class DeliveryJiraTests(unittest.TestCase):
         self.posts, self.history = [], []
         self.lost, self.partial, self.deny, self.drift = False, False, "", False
         self.identity = "robot"
+        self.authorized_jobs = {"op"}
         for mock in (patch.object(cloud, "_get", self.get), patch.object(jira, "HTTPSConnection", self.connect),
                      patch.object(cloud, "_writer", lambda _: nullcontext(self))):
             mock.start()
@@ -61,7 +63,7 @@ class DeliveryJiraTests(unittest.TestCase):
         def grant(job, proof):
             self.grants.append(deepcopy(proof))
             return proof == tracker.comment_authorization(job)
-        tracker = jira.DeliveryJira(self.config, authorize=lambda job: job["id"] == "op",
+        tracker = jira.DeliveryJira(self.config, authorize=lambda job: job["id"] in self.authorized_jobs,
                                     ledger=self.ledger, authorize_comment=grant)
         return tracker
 
@@ -70,7 +72,7 @@ class DeliveryJiraTests(unittest.TestCase):
 
     def stage(self, status):
         return {"id": status, "name": self.config["active"][status],
-                "statusCategory": {"key": "done" if self.done else "indeterminate"}}
+                "statusCategory": {"key": "done" if self.done or status in self.terminal_targets else "indeterminate"}}
 
     def get(self, host, path, auth=None):
         if host == self.config["site"]:
@@ -174,8 +176,10 @@ class DeliveryJiraTests(unittest.TestCase):
             self.posts.append(args)
             before = deepcopy(self.fields)
             if tool == "transitionJiraIssue":
-                self.fields["status"] = self.stage("21")
-                self.assertEqual(args["transition"], {"id": "30"})
+                transitions = self.config["transitions"][self.fields["status"]["id"]]
+                target = next(status for status, ident in transitions.items()
+                              if args["transition"] == {"id": ident})
+                self.fields["status"] = self.stage(target)
             if not self.partial:
                 self.fields.update(deepcopy(args.get("fields", {})))
                 self.fields["assignee"]["active"] = True
@@ -423,6 +427,63 @@ class DeliveryJiraTests(unittest.TestCase):
         self.assertEqual(self.tracker().readback(job), receipt)
         self.assertEqual(self.apply(job), receipt)
         self.assertEqual(len(self.posts), 2)
+
+    def phase_mapping(self):
+        self.config["active"].update({"25": "Fixing", "26": "Inspecting", "27": "Testing"})
+        self.config["active_by_phase"] = {"repair": "25", "review": "26", "test": "27"}
+        self.config["transitions"]["20"]["25"] = "35"
+        self.config["transitions"]["25"] = {"26": "36"}
+        self.config["transitions"]["26"] = {"27": "37"}
+
+    def test_active_phase_zero_field_transitions_and_restart_replay(self):
+        self.phase_mapping()
+        self.empty_screen = True
+        self.oauth()
+        for phase, target in self.config["active_by_phase"].items():
+            with self.subTest(phase=phase):
+                job = self.job(state="active", owner="worker", question=None, next_action=phase)
+                job["id"] = "phase-" + phase
+                self.authorized_jobs.add(job["id"])
+                receipt = self.apply(job)
+                self.assertEqual(receipt["status"], "pass")
+                self.assertEqual(self.fields["status"]["id"], target)
+                self.assertNotIn("fields", self.posts[-2])
+                self.assertEqual(self.outcome()["projection"], receipt["observed"]["projection"])
+                self.client = self.tracker()
+                self.assertEqual(self.client.readback(job), receipt)
+                count = len(self.posts)
+                self.assertEqual(self.apply(job), receipt)
+                self.assertEqual(len(self.posts), count)
+
+        self.config["active_by_phase"] = {"repair": "25", "review": "27", "test": "26"}
+        self.client = self.tracker()
+        self.assertTrue(self.outcome()["held"])
+        self.assertEqual(len(self.posts), 6)
+
+    def test_active_phase_rejects_incompatible_mappings_and_native_terminal_target(self):
+        self.phase_mapping()
+        for invalid in ({"retire": "25"}, {"repair": "24"}, {"review": "22"}, {"test": "99"}):
+            self.config["active_by_phase"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.tracker()
+        self.config["active_by_phase"] = {"repair": "25"}
+        self.client = self.tracker()
+        self.terminal_targets.add("25")
+        for phase in ("repair", "retire"):
+            with self.subTest(phase=phase), self.assertRaises(ValueError):
+                self.apply(self.job(state="active", owner="worker", question=None, next_action=phase))
+        self.assertEqual(self.fields["status"]["id"], "20")
+        self.assertFalse(self.posts)
+
+    def test_active_phase_mapping_does_not_route_held_or_unacknowledged_work(self):
+        self.phase_mapping()
+        self.client = self.tracker()
+        for state in ("open", "held", "investigation"):
+            view = self.job(state=state, owner="worker", question=None,
+                            next_action="repair")["packet"]["intent"]["projection"]
+            self.assertEqual(self.client._status(view), "20")
+        self.assertEqual(self.client._status({"state": "active", "next_action": "assess"}), "23")
+        self.assertEqual(self.client._status({"state": "accepted", "next_action": "none"}), "22")
 
     def test_oauth_edit_owner_without_transition(self):
         self.config["states"]["decision"] = "20"

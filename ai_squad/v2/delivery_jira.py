@@ -3,7 +3,8 @@
 Supply the private CloudJira configuration plus repository, generation, signing_key
 (path to a private JSON string of 64 random hex digits), roles (worker names and
 human accountId to owners keys), states (writable engine states to active status
-IDs), transitions (source status ID to {target status ID: transition ID}),
+IDs), optional active_by_phase (acknowledged work phase to active status ID),
+transitions (source status ID to {target status ID: transition ID}),
 human_only (untouchable status IDs), holds (issue keys), and routes keyed by
 issue key. Each route pins id, revision, criterion, expected, authorized (bool),
 owner (initial role), status (initial ID), question (or null), and dependencies
@@ -119,6 +120,9 @@ def _decode(lines):
     return projection
 
 
+_ACTIVE_PHASES = ("assess", "repair", "review", "test")
+
+
 class DeliveryJira:
     def __init__(self, config, *, authorize=None, ledger=None, authorize_comment=None):
         self.ledger = ledger
@@ -139,6 +143,13 @@ class DeliveryJira:
                and set(c["roles"].values()) <= c["owners"].keys()
                and [alias for alias, role in c["roles"].items()
                     if role == c["roles"][c["human"]]] == [c["human"]], "unsafe delivery mapping")
+        if "active_by_phase" in c:
+            phases = c["active_by_phase"]
+            targets = c["active"].keys() - set(c["human_only"]) - c["excluded"].keys()
+            _check(isinstance(phases, dict) and phases.keys() <= set(_ACTIVE_PHASES)
+                   and all(isinstance(target, str) and target in targets
+                           and target != c["states"]["acceptance"] for target in phases.values()),
+                   "unsafe active phase mapping")
         seen = set()
         for key, route in c["routes"].items():
             _check(re.fullmatch(c["project"] + "-[1-9][0-9]*", key)
@@ -155,6 +166,8 @@ class DeliveryJira:
         c = self.config
         binding = [c[k] for k in ("site", "project_id", "repository", "generation", "agents",
                                   "human", "roles", "owners", "field", "states", "active")]
+        if "active_by_phase" in c:
+            binding.append({"active_by_phase": c["active_by_phase"]})
         route = c["routes"][key]
         payload = digest([binding, key, route, token, lines])
         return hmac.digest(self.secret, payload.encode(), "sha256").hex()
@@ -183,6 +196,7 @@ class DeliveryJira:
                 # A new marker closes the prior reply window. Keep its verified replies
                 # visible so the engine can revoke a changed or deleted decision.
                 projection, marker = _decode(lines[:-1]), comment
+                self._status(projection)
             elif (projection and projection["question"] and comment["author"] == "human"
                   and comment["plain"] and int(comment["id"]) > int(marker["id"])):
                 question, revision = projection["question"]["id"], projection["candidate"]
@@ -270,6 +284,10 @@ class DeliveryJira:
         state = projection["state"]
         _check(state in ("active", "decision", "held", "open", "investigation", "acceptance", "accepted"),
                "unknown projection")
+        if state == "active" and "active_by_phase" in self.config:
+            phase = projection["next_action"]
+            _check(phase in _ACTIVE_PHASES, "unknown active work phase")
+            return self.config["active_by_phase"].get(phase, self.config["states"]["active"])
         # Even after a decision the native approval transition remains human-only.
         return self.config["states"]["acceptance" if state == "accepted" else state]
 

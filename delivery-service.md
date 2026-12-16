@@ -40,6 +40,22 @@ owner-only files (0600). Its JSON object contains a positive integer
   both `archived_holds` and `holds` and leave it out of the routes. Carry its
   original decision and evidence in the operator archive.
 
+### Optional acknowledged-work status mapping
+
+Set `jira.active_by_phase` to map acknowledged work phases to configured Jira
+status IDs, for example `{"repair":"25","review":"26","test":"27"}`. Supported
+phases are `assess`, `repair`, `review`, and `test`. Omitted phases use
+`jira.states.active`. The delivery engine supplies the phase in the active
+projection after a verified acknowledgment. Pending, held and investigation
+states keep their own mappings. Human acceptance keeps its separate mapping.
+
+Each target must be in `jira.active`, outside excluded and human-only statuses,
+and distinct from the acceptance target. Verify native names, nonterminal
+categories and available transitions for the private binding. The phase map
+is covered by the signed marker and split-operation reservation evidence.
+Changing it requires a reconciled binding and fresh authorization. Existing
+bindings without the map retain their active status and marker format.
+
 ## Comparison and operation
 
 Run `python3 -B -m ai_squad.v2.delivery_service shadow /absolute/registry.json`
