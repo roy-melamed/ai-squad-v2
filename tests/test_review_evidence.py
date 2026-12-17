@@ -68,6 +68,53 @@ class Evidence(unittest.TestCase):
         self.assertEqual(len(self.results("review")), 1)
         self.assertFalse(self.results("attest"))
 
+    def test_recomputed_digest_does_not_authorize_wrong_scope(self):
+        for field in ("rejection", "prior", "publication", "head", "base"):
+            with patch.dict(self.plan, {field: "other"}):
+                self.f.config["review_supplements"]["issue"] = delivery._key(self.plan)
+                self.scan(2)
+        self.assertEqual(len(self.results("review")), 1)
+        self.assertFalse(self.results("attest"))
+
+    def test_discovered_reviewer_recovers_without_reopening_the_pull(self):
+        self.f.worker.bindings["fresh"] = dict(
+            project=self.f.config["project"], repository=self.f.config["repository"],
+            worker="spare", principal="reviewer", session="direct", lease="fresh",
+            verified=True, capabilities=["review"])
+        self.scan(1)
+        self.assertEqual(self.results("review")[-1]["worker"], "spare")
+        with patch.object(self.gate, "supplement", side_effect=AssertionError):
+            self.scan()
+        self.assertFalse(self.f.worker.bindings)
+        self.assertEqual(len(self.results("review")), 2)
+        self.assertEqual(len(self.results("stage")), 1)
+        self.assertEqual(self.f.tracker.writes[-1]["projection"]["state"], "acceptance")
+
+    def test_service_and_shadow_check_same_evidence(self):
+        from ai_squad.v2.delivery_service import _Checks, _Preview
+        import sqlite3
+        import test_stage as stage
+        gates = stage.Gates()
+        gates.setUp()
+        self.addCleanup(gates.doCleanups)
+        binding = dict(engine=self.f.config, github=gates.f.policy, stage=gates.policy, worker={})
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        with patch.object(stage.ProtectedStage, "supplement", return_value=self.plan) as check:
+            preview = _Preview(binding, 1, self.f.ledger.rows(), db)
+            view = preview._evaluation(self.f.tracker.items["issue"], run=False)
+            check.assert_called_once()
+            self.assertEqual(view["next_action"], "review")
+        self.scan(1)
+        job = self.results("provision")[-1]
+        checks = _Checks.__new__(_Checks)
+        checks.binding = binding
+        checks.stage = self.gate
+        self.assertTrue(checks.supplement_current(job))
+        self.assertFalse(checks.supplement_current(dict(job, revision="other")))
+        self.f.config["review_supplements"].clear()
+        self.assertFalse(checks.supplement_current(job))
+
     def test_second_failure_is_terminal(self):
         self.f.worker.review_fails = True
         self.scan()

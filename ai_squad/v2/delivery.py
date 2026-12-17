@@ -843,7 +843,11 @@ class _Cycle:
                 # review with previously missing CI evidence, never more edits.
                 if (phase == "review" and published and attempt == self.config["max_repairs"]
                         and self.config.get("review_supplements", {}).get(item["id"])):
-                    prior, _ = self._phase_record(item, "provision", "review", attempt + 1)
+                    # Direct discovery skips provisioning. Recover either
+                    # reservation even after the PR is no longer open.
+                    prior, _ = self._phase_record(item, "review", "review", attempt + 1)
+                    if not prior:
+                        prior, _ = self._phase_record(item, "provision", "review", attempt + 1)
                     plan = (prior["packet"].get("review_supplement") if prior
                             else self.checks.stage.supplement(published, receipt))
                     if (not plan or _key(plan) != self.config["review_supplements"][item["id"]]

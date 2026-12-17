@@ -523,6 +523,12 @@ class _Checks:
         self.admitted = {item["id"]: item for item in snapshot["outcomes"]}
         return dict(self.fence(), verified=True, writer=True)
 
+    def supplement_current(self, job):
+        plan = job["packet"]["review_supplement"]
+        pin = self.binding["engine"].get("review_supplements", {}).get(job["outcome"])
+        return (pin and delivery._key(plan) == pin and plan["head"] == job["revision"]
+                and self.stage.supplement_current(plan))
+
     def failure_current(self, job):
         """Recheck the durable failure after reservation at the worker boundary."""
         packet = job["packet"]
@@ -666,12 +672,9 @@ def _scan(registry, document, project, slots):
             if (job["action"] in ("provision", "repair") and job["packet"]["phase"] == "repair"
                     and not checks.failure_current(job)):
                 return False
-            if delivery._guarded(job) and job["packet"]["phase"] == "review":
-                plan = job["packet"]["review_supplement"]
-                pin = engine.get("review_supplements", {}).get(key)
-                if (not pin or delivery._key(plan) != pin or plan["head"] != job["revision"]
-                        or not checks.stage.supplement_current(plan)):
-                    return False
+            if (delivery._guarded(job) and job["packet"]["phase"] == "review"
+                    and not checks.supplement_current(job)):
+                return False
             # Remote checks can outlive a tracker revision or a new hold.
             item, _, _, valid = tracker._issue(key)
             return (valid and item["authorized"] and not item["held"] and item["dependencies_ready"]
