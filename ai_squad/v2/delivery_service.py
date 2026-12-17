@@ -495,6 +495,21 @@ def propose(state, binding, observed_at):
         require(not _live(folder) and all(
             job["packet"]["generation"] == binding["engine"]["generation"] for job, _ in rows
         ), "active or foreign generation requires reconciliation")
+    def evidence_snapshot():
+        # An unresolved tracker write can short-circuit evaluation before a
+        # question is reconstructed. Compare the underlying observations too.
+        read = _coverage_reader(binding)
+        if read is None:
+            return {}
+        proofs = {key: [] for key in binding["acceptance"]["requirements"]}
+        for work, result in rows:
+            key = work["outcome"]
+            if (key in proofs and work["action"] in ("test", "assess")
+                    and result and result["status"] == "pass"):
+                proofs[key].append((work["id"], read(work, result)))
+        return proofs
+
+    evidence = evidence_snapshot()
     tracker = DeliveryJira(binding["jira"], predecessors=bridges)
     page = tracker.read()
     engine = binding["engine"]
@@ -524,10 +539,11 @@ def propose(state, binding, observed_at):
             # Reservations are intentionally outside the comparison export.
             # Bind the proof and question even when the next operation is unchanged.
             names = binding["acceptance"]["requirements"].get(key)
-            item["decision"]["coverage"] = digest([names, view["last_result"], view["question"]])
+            item["decision"]["coverage"] = digest([names, evidence.get(key), view["last_result"], view["question"]])
     require((blocked, bridges) == _verification(state, binding), "intake evidence changed during comparison")
     require(rows == (_rows(folder, state.name) if os.path.lexists(folder) else []),
             "delivery journal changed during comparison")
+    require(evidence == evidence_snapshot(), "acceptance evidence changed during comparison")
     return dict(project=state.name, repository=engine["repository"], generation=engine["generation"],
                 checkpoint=binding["checkpoint"], predecessor=binding["predecessor"],
                 observed_at=observed_at, watermark=page["watermark"], items=items,

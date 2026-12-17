@@ -245,6 +245,17 @@ class Coverage(unittest.TestCase):
         original = service._Checks.proof_current
         withdrawn = []
 
+        def pending_proof():
+            preview = service.propose(fixture.state, fixture.binding, 100)
+            return preview["items"]["ABC-1"]["decision"]["coverage"]
+
+        previous = pending_proof()
+        artifact.unlink()
+        self.assertNotEqual(previous, pending_proof())
+        self.record(self.names)
+        self.assertEqual(previous, pending_proof())
+        self.assertEqual(len(fixture.jira.posts), count)
+
         def during_grant(check, job, **kwargs):
             if job["action"] == "project" and job["packet"]["intent"]["projection"]["state"] == "acceptance":
                 grant = kwargs["final_fence"]

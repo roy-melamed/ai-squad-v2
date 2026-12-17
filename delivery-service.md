@@ -391,5 +391,6 @@ The service rechecks the record and artifacts on each scan. Missing coverage
 opens one coordinator investigation without running tests again or asking
 for acceptance. Changed evidence invalidates the previous question. The
 same checks apply during read-only comparison. The comparison decision
-includes a coverage digest of the ordered names, last result and question. No evidence file grants
+includes a coverage digest of the ordered names, assessment and test
+proofs, last result and question, including during pending Jira recovery. No evidence file grants
 spending, release authority, or permission to run a new test.
