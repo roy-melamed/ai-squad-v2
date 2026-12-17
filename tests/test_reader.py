@@ -133,7 +133,7 @@ print(json.dumps(dict(status=200, data=data)))
         # Scope derives the exact query number from the supplied native review.
         number = int(stage_fixture.data.PULL.rsplit("/", 1)[-1])
         if number != 17:
-            updated = self.executable.read_text().split("\n", 2)[2].replace("'number': 17", f"'number': {number}")
+            updated = self.executable.read_text().split("\n", 3)[3].replace("'number': 17", f"'number': {number}")
             git = self.script(updated, fixture.f.policy)
         stage = ProtectedStage(git, fixture.f.config, fixture.policy, lambda _: True,
                                request=mock.Mock(side_effect=AssertionError("legacy transport selected")))

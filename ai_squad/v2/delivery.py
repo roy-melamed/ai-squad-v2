@@ -430,8 +430,12 @@ class _Cycle:
 
             def preflight():
                 nonlocal changed
-                changed = ((previous is not None and not previous())
-                           or self.checks.stage.failed_checks(failed[0]) != failed[1])
+                try:
+                    changed = ((previous is not None and not previous())
+                               or self.checks.stage.failed_checks(failed[0]) != failed[1])
+                except Exception:
+                    # No verified input. Retire an unused lease as for a stale result.
+                    changed = True
                 return not changed
         if phase == "test":
             def preflight():
@@ -463,6 +467,8 @@ class _Cycle:
                 unused = dict(provision, worker=binding["worker"],
                               packet=dict(provision["packet"], binding=binding))
                 self._retirement(item, unused, True)
+            if phase == "repair" and failed:
+                return "failed check requires reconciliation"
             if phase == "test":
                 return "current CI and protected integration"
             return "existing change requires reconciliation"

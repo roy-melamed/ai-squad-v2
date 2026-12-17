@@ -205,6 +205,20 @@ class Correction(unittest.TestCase):
         self.assertEqual([(op["action"], op["disposition"]) for op in preview.operations["issue"]],
                          [("stage", "readback")])
 
+    def test_read_error_retires_unused_worker(self):
+        for _ in range(20):
+            self.scan(1)
+            if self.records("check-failure"):
+                break
+        provision = self.records("provision")[-1]
+        self.assertIn("failed_check", provision["packet"])
+        with patch.object(self.gate, "failed_checks", side_effect=ValueError("changed PR")):
+            self.scan(3)
+        self.assertFalse(self.f.worker.bindings)
+        self.assertEqual(len(self.records("repair")), 1)
+        self.assertEqual(sum(j["packet"]["work"] == provision["id"]
+                             for j in self.records("retire")), 1)
+
     def test_stale_before_send(self):
         for _ in range(20):
             self.scan(1)
