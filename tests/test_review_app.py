@@ -51,6 +51,41 @@ class App(unittest.TestCase):
             with patch.dict(repo, {"id": 4}), self.assertRaises(ValueError):
                 app_token(policy, gates.git, 8, publisher=True, request=request)
 
+    def test_counted_review_requires_opt_in_and_exact_repository(self):
+        gates = test_stage.Gates()
+        gates.setUp()
+        self.addCleanup(gates.doCleanups)
+        gates.responses["/users/checker%5Bbot%5D"] = dict(login="checker[bot]", type="Bot", id=8)
+        policy = dict(key="fixture", identity=dict(owner=1, app=2, installation=3, slug="checker"),
+                      require_repository_write=True)
+        perms = dict(metadata="read", contents="write", pull_requests="write")
+        app = dict(id=2, slug="checker", owner=dict(id=1), events=[], permissions=perms)
+        install = dict(id=3, account=dict(id=1), app_id=2, app_slug="checker", events=[],
+                       permissions=perms, repository_selection="selected", suspended_at=None)
+        repo = dict(id=3, owner=dict(id=1), full_name="org/repo")
+        grant = dict(permissions=perms.copy(), token="single-repo")
+        def request(method, path, token, body=None, **kwargs):
+            if method == "POST":
+                self.assertEqual(path, "/app/installations/3/access_tokens")
+                self.assertEqual(body, dict(repository_ids=[3], permissions=dict(
+                    contents="write", pull_requests="write")))
+                return grant
+            if path == "/installation/repositories?per_page=100":
+                return dict(total_count=1, repositories=[repo])
+            return app if path == "/app" else [install]
+
+        with patch("ai_squad.v2.reviewer._sign", return_value=(2, "fixture")):
+            self.assertEqual(app_token(policy, gates.git, 8, request=request), "single-repo")
+            for row, wrong in ((policy, dict(require_repository_write=False)),
+                               (policy, dict(require_repository_write=1)),
+                               (policy, dict(require_repository_write="true")),
+                               (repo, dict(id=4)), (grant["permissions"], dict(administration="write")),
+                               (install, dict(permissions=dict(metadata="read", pull_requests="write")))):
+                with patch.dict(row, wrong), self.assertRaises(ValueError):
+                    app_token(policy, gates.git, 8, request=request)
+            with self.assertRaises(ValueError):
+                app_token(policy, gates.git, 8, publisher=True, request=request)
+
     def test_publication_review_and_integration_replay(self):
         f, gates = loop.DeliveryTests(), test_stage.Gates()
         f.setUp()

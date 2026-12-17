@@ -250,8 +250,15 @@ It grants no authority and supplies no proof of deployment.
   independent reviewer in github.reviewers), `key` (absolute private JSON
   file with numeric app and PEM string pem), and `identity` (app, installation,
   owner numeric IDs and slug). Verify the App account and its authorized
-  repository selection before handover. Use only metadata read and pull request
-  write. A scoped installation token submits the independent verdict. No
+  repository selection before handover. Default permissions are metadata read
+  and pull request write. A recorded approval may still leave the repository
+  requiring a review from an identity with write access. Only after explicit
+  authorization, set the optional boolean `require_repository_write` on
+  `review_app` and grant that App Contents write as well. This requires
+  separate publisher and reviewer Apps. The reviewer token can modify
+  repository contents. It is restricted to one repository and the supervisor
+  uses it only to submit the exact approval. Keep branch protections and verify
+  the repository's actual review decision. Never retry an uncertain review. No
   worker receives a token. Keep the trusted supervisor, signing key, publisher
   and scanner inaccessible to native commands. The App signs a verified
   verdict and cannot supply a missing review or establish worker independence.

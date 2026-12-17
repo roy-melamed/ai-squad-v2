@@ -36,7 +36,9 @@ scoped author, independent review identity, protected staging checks and
 frozen checkout path. Read back each external operation separately. A board move alone does not
 confirm a workflow comment. Check the transition capabilities and reserve
 missing phases independently before delivery. Only a
-verified independent verdict may be submitted. A review identity alone is
+verified independent verdict may be submitted. A submitted approval can
+still leave the repository requiring review. Verify the effective decision
+and escalate any new write permission before changing the App binding. A review identity alone is
 insufficient. Keep queued tests distinct from an acknowledged test run.
 
 When work already has an open change, reconcile it before creating a repair.
