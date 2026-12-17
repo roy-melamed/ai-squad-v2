@@ -208,6 +208,9 @@ class _Cycle:
             return
         self.report["sent"].append(job["id"])
         try:
+            if job["packet"].get("failed_check") and (not preflight or not preflight()):
+                self._hold({"id": job["outcome"]}, "check changed after reservation")
+                return
             receipt = invoke(deepcopy(job))
             if not self._observe(job, receipt):
                 self._hold({"id": job["outcome"]}, job["action"] + " receipt unresolved")
@@ -400,6 +403,8 @@ class _Cycle:
             "expected": item["expected"], "references": references,
             "exclude_revisions": revisions, "integration": integration,
         }
+        if phase == "repair" and failed:
+            packet["failed_check"] = failed[2]
         if phase == "test":
             prior = [j for j, _ in self._records(item, "provision")
                      if j["packet"]["phase"] == phase and j["packet"]["attempt"] == attempt
@@ -597,7 +602,7 @@ class _Cycle:
 
     def _failed_check(self, item, action, published):
         ident = action["id"]
-        marker = self._job(item, "check-failure", action["revision"], "local", ident, stage=ident)
+        marker = self._job(item, "check-failure", action["revision"], "local", ident, stage_job=action)
         previous = self.jobs.get(marker["id"])
         if previous:
             marker["packet"]["proof"] = previous[0]["packet"]["proof"]
@@ -688,7 +693,7 @@ class _Cycle:
                                 return {**view("investigation", reason, candidate=candidate, last=last),
                                         **self._investigation(item, record, reason)}
                             proof = record["packet"]["proof"]
-                            failed = action, proof
+                            failed = action, proof, record["id"]
                             last = "check-failure/" + record["id"] + "/" + _key(proof)
                             references.append(last)
                             phase, attempt = "repair", attempt + 1

@@ -127,6 +127,34 @@ class Correction(unittest.TestCase):
         self.assertFalse(self.records("check-failure"))
         self.assertEqual(len(self.records("repair")), 1)
 
+    def test_service_checks_pinned_failure(self):
+        from ai_squad.v2.delivery_service import _Checks
+        self.scan()
+        checks = _Checks.__new__(_Checks)
+        checks.binding = {"engine": self.f.config}
+        checks.stage = self.gate
+        checks.ledger = self.f.ledger
+        job = self.records("repair")[-1]
+        self.assertTrue(checks.failure_current(job))
+        self.gate.failures.clear()
+        self.assertFalse(checks.failure_current(job))
+        self.gate.failures.add("fixed-1")
+        del job["packet"]["failed_check"]
+        self.assertFalse(checks.failure_current(job))
+
+    def test_failure_cleared_at_reservation(self):
+        reserve = self.f.ledger.reserve
+        def after(job):
+            result = reserve(job)
+            if job["action"] == "repair" and job["packet"].get("failed_check"):
+                self.gate.failures.clear()
+            return result
+        with patch.object(self.f.ledger, "reserve", after):
+            self.scan()
+        self.assertEqual(len(self.records("repair")), 2)
+        self.assertEqual([j["action"] for j in self.f.worker.calls].count("repair"), 1)
+        self.assertFalse(self.records("stage"))
+
     def test_stale_before_send(self):
         for _ in range(20):
             self.scan(1)

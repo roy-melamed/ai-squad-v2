@@ -325,7 +325,7 @@ class _Preview(delivery._Cycle):
             # Reconstruct only settled publication and review history. The
             # comparison must never request a write token or submit a review.
             checks.publish = checks.attest = self
-            checks.stage = stage
+            checks.stage = SimpleNamespace(failed_checks=stage.failed_checks, readback=self.readback)
             checks.integration = github.integration
         super().__init__(binding["engine"], self, self, self, checks, observed_at, report)
 
@@ -513,6 +513,27 @@ class _Checks:
         self.admitted = {item["id"]: item for item in snapshot["outcomes"]}
         return dict(self.fence(), verified=True, writer=True)
 
+    def failure_current(self, job):
+        """Recheck the durable failure after reservation at the worker boundary."""
+        packet = job["packet"]
+        if not packet.get("failed_check"):
+            return not (packet.get("references") and
+                        packet["references"][-1].startswith("check-failure/"))
+        if not self.binding["engine"].get("repair_failed_checks"):
+            return False
+        rows = dict((j["id"], (j, r)) for j, r in self.ledger.rows())
+        marker, receipt = rows[packet["failed_check"]]
+        action = marker["packet"]["stage_job"]
+        proof = marker["packet"]["proof"]
+        reference = "check-failure/" + marker["id"] + "/" + delivery._key(proof)
+        return (marker["action"] == "check-failure" and receipt is None
+                and all(marker[k] == action[k] == job[k] for k in ("project", "outcome", "criterion"))
+                and all(marker["packet"][k] == action["packet"][k] == packet[k]
+                        for k in ("generation", "repository", "input_revision"))
+                and action["id"] not in rows and packet["references"][-1] == reference
+                and marker["revision"] == proof["head"] == action["revision"]
+                and proof["base"] == job["revision"] and self.stage.failed_checks(action) == proof)
+
     def proof_current(self, job):
         """Reconstruct from durable receipts, even during split write recovery."""
         packet = job["packet"]
@@ -609,6 +630,9 @@ def _scan(registry, document, project, slots):
                     and not checks.proof_current(job)):
                 return False
             item, _, _, valid = tracker._issue(key)
+            if (job["action"] in ("provision", "repair") and job["packet"]["phase"] == "repair"
+                    and not checks.failure_current(job)):
+                return False
             return (valid and item["authorized"] and not item["held"] and item["dependencies_ready"]
                     and item == checks.admitted.get(key) and fence() == grant)
 
