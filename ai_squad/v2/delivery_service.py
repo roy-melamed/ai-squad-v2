@@ -136,8 +136,11 @@ def _verification(state, binding):
             and engine["approval"] == binding["prd"]["sha256"]
             and engine["capacity"] == binding["worker"]["capacity"]
             and set(binding["holds"]) == set(jira["holds"]), "crossed delivery binding")
-    if engine.get("repair_failed_checks") or engine.get("review_supplements"):
+    if engine.get("repair_failed_checks") or engine.get("review_supplements") or engine.get("frozen_retests"):
         require({"publication", "review_app", "stage"} <= binding.keys(), "missing CI correction adapters")
+    if engine.get("frozen_retests"):
+        require("stage" in binding and set(engine["frozen_retests"]) <= jira["routes"].keys(),
+                "unbound frozen retest")
     if "adoptions" in binding:
         from .existing import validate
         validate(binding)
@@ -316,7 +319,8 @@ class _Preview(delivery._Cycle):
         if "adoptions" in binding:
             checks = SimpleNamespace(existing=ExistingChanges(GitHubIntegration(binding["github"]),
                                                              binding["adoptions"]))
-        if (binding["engine"].get("repair_failed_checks") or binding["engine"].get("review_supplements")) and rows:
+        if rows and any(binding["engine"].get(key) for key in (
+                "repair_failed_checks", "review_supplements", "frozen_retests")):
             from .stage import ProtectedStage
             github = GitHubIntegration(binding["github"])
             stage = ProtectedStage(github, binding["engine"], binding["stage"], lambda _: False,
@@ -381,8 +385,9 @@ class _Preview(delivery._Cycle):
                 phase = job["packet"]["phase"]
                 checks = self.config.get("repair_failed_checks")
                 supplement = self.config.get("review_supplements", {}).get(job["outcome"])
+                retest = job["packet"].get("retest")
                 allowed = (phase == "review" or (phase == "repair" and checks)
-                           or (phase == "test" and (checks or supplement)))
+                           or (phase == "test" and (checks or supplement or retest)))
                 require(job["action"] == "provision" and allowed and preflight(),
                         "cannot preview an unverified candidate")
             self._intent(job, "reserve")
@@ -595,6 +600,18 @@ class _Checks:
             if len(tests) != 1:
                 return False
             packet = tests[0]["packet"]
+        # A retest is a new reservation for a specific prior test failure.
+        # Check the durable original again at dispatch and acceptance.
+        if "retest" in packet:
+            pin = self.binding["engine"].get("frozen_retests", {}).get(item["id"])
+            if (not pin or packet["retest"] != pin or not any(
+                    j["action"] == "test" and r and r["status"] == "fail"
+                    and j["outcome"] == item["id"] and j["criterion"] == item["criterion"]
+                    and digest(j["packet"]["integration"]) == digest(packet["integration"])
+                    and j["packet"]["attempt"] + 1 == packet["attempt"]
+                    and "retest" not in j["packet"] and r["evidence"] in packet["references"]
+                    and delivery._key(j, r) == pin for j, r in self.ledger.rows())):
+                return False
         proof = packet["integration"]
         reviews = [r for j, r in rows if j["action"] == "review" and j["revision"] == proof["revision"]
                    and r["native_id"] == proof["review"]]
@@ -606,7 +623,8 @@ class _Checks:
             if len(approvals) != 1:
                 return False
             review = dict(review, attested=True, evidence=approvals[0]["evidence"])
-        return self.integration(self.binding["engine"], item, proof["revision"], review) == proof
+        current = self.integration(self.binding["engine"], item, proof["revision"], review)
+        return digest(current) == digest(proof)
 
 
 class _Workers(EphemeralWorker):

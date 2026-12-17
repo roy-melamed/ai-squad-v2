@@ -59,3 +59,8 @@ required checks answer the question, use the separately authorized
 [supplemental review](../../DELIVERY.md#a-failed-review-with-missing-evidence)
 once. Give the reviewer both the finding and verified results. Keep all
 integration, frozen testing and acceptance gates.
+
+When the test environment fails, reproduce it under the service identity.
+Preserve the failed receipt and verify the correction independently. Use
+only a separately authorized [frozen retest](../../DELIVERY.md#retest-after-a-test-environment-failure)
+for an unchanged build and an isolated, side-effect-free test.

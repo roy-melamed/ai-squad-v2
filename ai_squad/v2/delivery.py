@@ -58,11 +58,13 @@ def _config(config, ledger):
     fields = ("project", "repository", "approval", "generation", "human", "coordinator")
     limits = ("max_repairs", "capacity", "next_check_seconds", "investigation_seconds")
     diagnostics = config.get("diagnostics", [])
-    pins = config.get("review_supplements", {})
-    if (not isinstance(pins, dict) or any(
-            not _text(key) or not isinstance(pin, str) or len(pin) != 64
-            or not all(c in "0123456789abcdef" for c in pin) for key, pin in pins.items())):
-        raise ValueError("invalid review evidence pin")
+    for field in ("review_supplements", "frozen_retests"):
+        pins = config.get(field, {})
+        if (not isinstance(pins, dict) or any(
+                not _text(key) or not isinstance(pin, str) or len(pin) != 64
+                or not all(c in "0123456789abcdef" for c in pin) for key, pin in pins.items())):
+            raise ValueError("invalid review evidence pin" if field == "review_supplements"
+                             else "invalid frozen retest pin")
     if (not all(_text(config.get(key)) for key in fields)
             or not all(_integer(config.get(key)) for key in limits)
             or type(config.get("repair_failed_checks", False)) is not bool
@@ -119,7 +121,8 @@ def _terminal(receipt):
 
 def _guarded(job):
     packet = job["packet"]
-    return ((job["action"] in ("repair", "provision") and "failed_check" in packet)
+    return ((job["action"] in ("test", "provision") and "retest" in packet)
+            or (job["action"] in ("repair", "provision") and "failed_check" in packet)
             or (job["action"] in ("review", "provision") and "review_supplement" in packet))
 
 
@@ -239,7 +242,7 @@ class _Cycle:
             # or external result is asserted and the reservation cannot replay.
             receipt = dict(job, status="refused", native_id="local-denial/" + job["id"],
                            evidence="supervisor/withheld-before-dispatch/" + job["id"])
-            if job["action"] in ("repair", "review"):
+            if job["action"] in _WORK:
                 binding = job["packet"]["binding"]
                 receipt.update(session=binding["session"], lease=binding["lease"])
             if not self._observe(job, receipt, local=True):
@@ -410,7 +413,7 @@ class _Cycle:
         return None, None
 
     def _start_work(self, item, phase, attempt, candidate, excluded, references, integration, revisions, review,
-                    failed=None, supplement=None):
+                    failed=None, supplement=None, retest=None):
         provision, found = self._phase_record(item, "provision", phase, attempt)
         if provision:
             if not _terminal(found):
@@ -446,6 +449,8 @@ class _Cycle:
             "expected": item["expected"], "references": references,
             "exclude_revisions": revisions, "integration": integration,
         }
+        if phase == "test" and retest:
+            packet["retest"] = retest
         if phase == "review" and supplement:
             packet["review_supplement"] = supplement
         if phase == "repair" and failed:
@@ -620,7 +625,9 @@ class _Cycle:
                      or packet["generation"] != self.config["generation"])
             if not _terminal(receipt):
                 continue
-            if action in _WORK and (stale or receipt["status"] == "refused"):
+            # Recover a completed retest lease even when a later change to
+            # integration evidence prevents replaying its decision path.
+            if action in _WORK and (stale or receipt["status"] == "refused" or "retest" in packet):
                 if packet["generation"] != self.config["generation"]:
                     # The original grant owns its cleanup authority.
                     continue
@@ -747,7 +754,7 @@ class _Cycle:
         producers = set()
         verifiers = set()
         phase, attempt, last, review = "assess", 0, None, None
-        published = failed = supplement = None
+        published = failed = supplement = retest = original_proof = None
         source = getattr(self.checks, "existing", None)
         existing = source.candidate(item["id"]) if source is not None else None
         if existing is not None:
@@ -785,9 +792,11 @@ class _Cycle:
                                    "await independent approval and current protected checks")
                         return view("held", waiting, candidate=candidate, last=last)
                 integration = self._proof(item, candidate, review)
-                if integration is None:
+                if integration is None or (retest and _encode(integration) != original_proof):
                     if run:
                         self._cancel_unused_test(item, attempt)
+                        if not retest:
+                            self._cancel_unused_test(item, attempt + 1)
                     return view("held", "current CI and protected integration", candidate=candidate, last=last)
                 candidate = integration["frozen"]
                 if candidate not in revisions:
@@ -795,6 +804,8 @@ class _Cycle:
             job, receipt = self._phase_record(item, phase, phase, attempt)
             if job is None:
                 provision, proof = self._phase_record(item, "provision", phase, attempt)
+                if retest and provision and provision["id"] in self._cancelled(item):
+                    return view("held", "frozen retest cancelled", candidate=candidate, last=last)
                 if supplement and phase == "review" and provision and provision["id"] in self._cancelled(item):
                     return view("held", "review checks changed", candidate=candidate, last=last)
                 if failed and provision and provision["id"] in self._cancelled(item):
@@ -805,12 +816,14 @@ class _Cycle:
                     reason = self._start_work(
                         item, phase, attempt, candidate,
                         verifiers if phase == "repair" else authors if phase == "review" else producers,
-                        references, integration, revisions, review, failed, supplement,
+                        references, integration, revisions, review, failed, supplement, retest,
                     )
                     if reason:
                         self._hold(item, reason)
                         return view("held", reason, candidate=candidate, last=last)
                 return view("open", phase, candidate=candidate, last=last, owner=item["owner"])
+            if phase == "test" and job["packet"].get("retest") != retest:
+                return view("held", "retest context changed", candidate=candidate, last=last)
             if phase == "review" and job["packet"].get("review_supplement") != supplement:
                 return view("held", "review context changed", candidate=candidate, last=last)
             if job["revision"] != candidate:
@@ -839,6 +852,28 @@ class _Cycle:
             if phase in ("review", "test"):
                 verifiers.add(principal)
             if receipt["status"] == "fail":
+                if phase == "test" and getattr(self.checks, "stage", None) is not None:
+                    # Only the first failure can be selected. Replay the same
+                    # protected integration from the reviewed head on each scan.
+                    pin = self.config.get("frozen_retests", {}).get(item["id"])
+                    if (pin and retest is None and review is not None
+                            and _encode(job["packet"]["integration"]) == _encode(integration)
+                            and pin == _key(job, receipt)
+                            and any(j["packet"]["work"] == job["id"]
+                                    and j["packet"]["reason"] in (
+                                        "bounded correction exhausted",
+                                        "frozen retest failed, reconcile new protected baseline")
+                                    for j, _ in self._records(item, "investigation"))):
+                        # An independent tester can use a fresh lease for this
+                        # same build only. All other producer exclusions stand.
+                        producers.remove(principal)
+                        original_proof = _encode(integration)
+                        retest = pin
+                        attempt += 1
+                        candidate = review["revision"]
+                        continue
+                    if run and not retest:
+                        self._cancel_unused_test(item, attempt + 1)
                 # An explicit investigation can authorize one more independent
                 # review with previously missing CI evidence, never more edits.
                 if (phase == "review" and published and attempt == self.config["max_repairs"]
