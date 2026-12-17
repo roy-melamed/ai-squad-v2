@@ -286,7 +286,13 @@ class Correction(unittest.TestCase):
         with patch.object(stage.ProtectedStage, "ready", return_value=True):
             preview = _Preview(binding, 1, before, db)
             job = self.records("stage")[0]
-            preview._external({}, job, True)
+            from types import SimpleNamespace
+            preview.checks.existing = SimpleNamespace(candidate=lambda _: {}, current=lambda *_: False)
+            preview._external({"id": "issue"}, job, True)
+            self.assertFalse(preview.operations)
+            self.assertNotIn(job["id"], preview.jobs)
+            preview.checks.existing.current = lambda *_: True
+            preview._external({"id": "issue"}, job, True)
             self.assertEqual(preview.jobs[job["id"]], (job, None))
             preview._external({}, job, True)
             self.assertEqual(len(preview.operations["issue"]), 1)

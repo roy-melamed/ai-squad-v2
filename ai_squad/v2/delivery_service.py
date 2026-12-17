@@ -332,10 +332,7 @@ class _Preview(delivery._Cycle):
 
     def _external(self, item, action, run):
         if action["action"] == "stage" and action["id"] not in self.jobs:
-            if run and self.checks.stage.ready(action):
-                self._intent(action, "reserve")
-                self._record(action)
-            return None
+            return super()._external(item, action, run)
         require(action["id"] in self.jobs, "new external operation needs separate comparison")
         return super()._external(item, action, False)
 
@@ -374,6 +371,11 @@ class _Preview(delivery._Cycle):
 
     def _effect(self, job, invoke, *, preflight=None):
         if job["id"] not in self.jobs:
+            if job["action"] == "stage":
+                if preflight is None or preflight():
+                    self._intent(job, "reserve")
+                    self._record(job)
+                return
             if preflight is not None:
                 require(job["action"] == "provision" and (job["packet"]["phase"] == "review"
                         or (self.config.get("repair_failed_checks")
@@ -660,12 +662,13 @@ def _scan(registry, document, project, slots):
             if (job["action"] in ("provision", "test") and job["packet"]["phase"] == "test"
                     and not checks.proof_current(job)):
                 return False
-            item, _, _, valid = tracker._issue(key)
             if (job["action"] in ("provision", "repair") and job["packet"]["phase"] == "repair"
                     and not checks.failure_current(job)):
                 return False
+            # Remote checks can outlive a tracker revision or a new hold.
+            item, _, _, valid = tracker._issue(key)
             return (valid and item["authorized"] and not item["held"] and item["dependencies_ready"]
-                    and item == checks.admitted.get(key) and fence() == grant)
+                    and item == checks.admitted.get(key) and key not in intake_holds() and fence() == grant)
 
         def room():
             if not slots or worker.started:
