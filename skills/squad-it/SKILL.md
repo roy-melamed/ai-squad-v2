@@ -47,3 +47,8 @@ pinned existing change. Preserve authorship, exclude its original implementer
 from review and retest, and verify the exact baseline and candidate again at
 delivery. Require fresh review and the usual protected integration evidence.
 Hold mismatches for reconciliation. See [existing changes](../../publication.md#review-an-existing-change-once).
+
+Distinguish an incomplete approval from a confirmed failed required check.
+Only use a failed check for correction under an authorized repair policy
+with exact current evidence. Keep the failed revision excluded, preserve
+uncertain merges for readback and obtain fresh review and CI for the repair.

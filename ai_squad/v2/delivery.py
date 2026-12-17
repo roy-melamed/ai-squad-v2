@@ -13,7 +13,7 @@ from .live_ledger import Ledger
 
 _TERMINAL = ("pass", "fail", "refused")
 _WORK = ("assess", "repair", "review", "test")
-_LOCAL = ("freeze", "input", "decision", "investigation", "policy-hold")
+_LOCAL = ("freeze", "input", "decision", "investigation", "policy-hold", "check-failure")
 _ACTIONS = (*_WORK, "provision", "retire", "project", "stage", "publish", "attest")
 
 
@@ -60,6 +60,7 @@ def _config(config, ledger):
     diagnostics = config.get("diagnostics", [])
     if (not all(_text(config.get(key)) for key in fields)
             or not all(_integer(config.get(key)) for key in limits)
+            or type(config.get("repair_failed_checks", False)) is not bool
             or type(config.get("require_manifest", False)) is not bool
             or not isinstance(diagnostics, list) or not all(_text(key) for key in diagnostics)
             or len(set(diagnostics)) != len(diagnostics)
@@ -362,7 +363,8 @@ class _Cycle:
                 return job, receipt
         return None, None
 
-    def _start_work(self, item, phase, attempt, candidate, excluded, references, integration, revisions, review):
+    def _start_work(self, item, phase, attempt, candidate, excluded, references, integration, revisions, review,
+                    failed=None):
         provision, found = self._phase_record(item, "provision", phase, attempt)
         if provision:
             if not _terminal(found):
@@ -417,6 +419,14 @@ class _Cycle:
             def preflight():
                 nonlocal changed
                 changed = not source.current(item["id"], existing)
+                return not changed
+        if phase == "repair" and failed:
+            previous = preflight
+
+            def preflight():
+                nonlocal changed
+                changed = ((previous is not None and not previous())
+                           or self.checks.stage.failed_checks(failed[0]) != failed[1])
                 return not changed
         if phase == "test":
             def preflight():
@@ -585,6 +595,26 @@ class _Cycle:
                 return {**view, **self._investigation(original, job, reason)}
         return None
 
+    def _failed_check(self, item, action, published):
+        ident = action["id"]
+        marker = self._job(item, "check-failure", action["revision"], "local", ident, stage=ident)
+        previous = self.jobs.get(marker["id"])
+        if previous:
+            marker["packet"]["proof"] = previous[0]["packet"]["proof"]
+            if previous != (marker, None):
+                raise ValueError("inconsistent failure record")
+            return marker
+        proof = self.checks.stage.failed_checks(action)
+        if not proof:
+            return None
+        if (proof["head"] != action["revision"] or proof["base"] != item["revision"]
+                or proof["url"] != published["evidence"] or self.checks.stage.failed_checks(action) != proof):
+            raise ValueError("changed required check failure")
+        marker["packet"]["proof"] = proof
+        if not self._record(marker):
+            raise ValueError("unconfirmed CI failure record")
+        return marker
+
     def _evaluation(self, item, run):
         view = lambda state, action, **fields: self._view(item, state, action, **fields)
         policy_held = self._policy_held(item)
@@ -631,7 +661,7 @@ class _Cycle:
         producers = set()
         verifiers = set()
         phase, attempt, last, review = "assess", 0, None, None
-        published = None
+        published = failed = None
         source = getattr(self.checks, "existing", None)
         existing = source.candidate(item["id"]) if source is not None else None
         if existing is not None:
@@ -648,6 +678,22 @@ class _Cycle:
             if phase == "test":
                 if getattr(self.checks, "stage", None) is not None:
                     action = self._job(item, "stage", candidate, "integration", review["id"], review=review)
+                    # A reserved merge, including a lost response, can only be reconciled.
+                    if (published and action["id"] not in self.jobs
+                            and self.config.get("repair_failed_checks", False)):
+                        record = self._failed_check(item, action, published)
+                        if record:
+                            if attempt >= self.config["max_repairs"]:
+                                reason = "bounded correction exhausted"
+                                return {**view("investigation", reason, candidate=candidate, last=last),
+                                        **self._investigation(item, record, reason)}
+                            proof = record["packet"]["proof"]
+                            failed = action, proof
+                            last = "check-failure/" + record["id"] + "/" + _key(proof)
+                            references.append(last)
+                            phase, attempt = "repair", attempt + 1
+                            candidate, published = item["revision"], None
+                            continue
                     if not self._external(item, action, run):
                         waiting = ("protected stage readback" if action["id"] in self.jobs else
                                    "await independent approval and current protected checks")
@@ -669,7 +715,7 @@ class _Cycle:
                     reason = self._start_work(
                         item, phase, attempt, candidate,
                         verifiers if phase == "repair" else authors if phase == "review" else producers,
-                        references, integration, revisions, review,
+                        references, integration, revisions, review, failed,
                     )
                     if reason:
                         self._hold(item, reason)
@@ -719,6 +765,7 @@ class _Cycle:
                 # review, reviewers never repair and neither may independently test.
                 continue
             if phase == "repair":
+                failed = None
                 candidate = receipt["candidate"]
                 revisions.append(candidate)
                 if getattr(self.checks, "publish", None) is not None:

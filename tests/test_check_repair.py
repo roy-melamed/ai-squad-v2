@@ -1,0 +1,139 @@
+"""Check failures must never stand in for a merge or a review verdict."""
+import unittest
+from unittest.mock import patch
+
+import test_delivery as flow
+import test_integration as git
+import test_stage as stage
+
+
+class Evidence(unittest.TestCase):
+    def setUp(self):
+        gates = self.gates = stage.Gates()
+        gates.setUp()
+        self.addCleanup(gates.doCleanups)
+        self.job = gates.job
+        self.job["packet"]["review"]["attested"] = True
+        gates.responses[git.REVIEWS][0]["body"] = f"Technical PASS {git.HEAD}\nReservation reservation"
+        gates.pr.update(html_url=git.URL.split("#")[0], mergeable_state="blocked")
+        self.data = gates.responses[git.runs(git.HEAD)]
+        self.row = self.data["check_runs"][0]
+        self.row["conclusion"] = "failure"
+
+    def test_required_failure_only(self):
+        stage = self.gates.stage
+        self.assertEqual(stage.failed_checks(self.job)["checks"]["build"]["id"], 20)
+        for change in [dict(status="in_progress"), dict(conclusion="neutral"),
+                       dict(conclusion="cancelled"), dict(conclusion="skipped"),
+                       dict(conclusion="success"), dict(name="optional")]:
+            with patch.dict(self.row, change):
+                self.assertIsNone(stage.failed_checks(self.job))
+        self.assertFalse(self.gates.writes)
+
+    def test_wrong_provenance_fails_closed(self):
+        for record, change in [
+            (self.row, dict(app={"id": 7})), (self.row, dict(head_sha=git.BASE)),
+            (self.data, dict(total_count=200)), (self.row, dict(id=21)),
+            (self.gates.pr["head"], dict(ref="another")),
+            (self.gates.pr["base"], dict(ref="main")),
+            (self.job["packet"]["review"], dict(attested=False)),
+            (self.gates.responses[git.REVIEWS][0], dict(body="PASS")),
+            (self.gates.responses[git.BRANCH]["commit"], dict(sha=git.HEAD)),
+        ]:
+            with patch.dict(record, change), self.assertRaises(ValueError):
+                self.gates.stage.failed_checks(self.job)
+        self.assertFalse(self.gates.writes)
+
+
+class Checks:
+    def __init__(self):
+        self.calls = []
+        self.failures = {"fixed-1"}
+        self.lost_merge = False
+
+    def ready(self, job):
+        return job["revision"] not in self.failures or job["action"] != "stage"
+
+    def submit(self, job, current):
+        assert current()
+        self.calls.append((job["action"], job["revision"]))
+        if job["action"] == "stage":
+            if self.lost_merge:
+                return None
+            return flow.receipt(job, protected=True, verified=True, baseline="base",
+                                native_id="frozen-" + job["revision"], evidence="fixture://integration")
+        return flow.receipt(job, evidence="fixture://" + job["revision"])
+
+    def readback(self, job):
+        return None
+
+    def failed_checks(self, job):
+        head = job["revision"]
+        if head in self.failures:
+            return dict(url="fixture://" + head, base="base", head=head, checks={"lint": {"id": 42}})
+
+
+class Correction(unittest.TestCase):
+    def setUp(self):
+        f = self.f = flow.DeliveryTests()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        f.config.update(repair_failed_checks=True, max_repairs=2)
+        self.gate = f.checks.stage = f.checks.publish = f.checks.attest = Checks()
+
+    def scan(self, n=25):
+        for _ in range(n):
+            r = self.f.scan()
+            self.assertEqual(r["errors"], [], r)
+
+    def records(self, action):
+        return [j for j, _ in self.f.ledger.rows() if j["action"] == action]
+
+    def test_once_then_fresh_review(self):
+        self.scan()
+        self.assertEqual(self.gate.calls, [("publish", "fixed-1"), ("attest", "fixed-1"),
+                                          ("publish", "fixed-2"), ("attest", "fixed-2"),
+                                          ("stage", "fixed-2")])
+        self.assertEqual(len(self.records("check-failure")), 1)
+        self.assertEqual([j["revision"] for j in self.records("repair")], ["base", "base"])
+        packet = self.records("repair")[-1]["packet"]
+        self.assertTrue(packet["references"][-1].startswith("check-failure/"))
+        self.assertIn("fixed-1", packet["exclude_revisions"])
+        self.assertEqual([j["revision"] for j in self.records("review")], ["fixed-1", "fixed-2"])
+        self.gate.failures.clear()
+        self.scan(3)
+        self.assertEqual(len(self.gate.calls), 5)
+
+    def test_budget(self):
+        self.f.config["max_repairs"] = 1
+        self.scan()
+        self.assertEqual(len(self.records("investigation")), 1)
+        self.assertEqual(len(self.records("repair")), 1)
+        self.assertFalse(self.records("stage"))
+
+    def test_default_waits(self):
+        del self.f.config["repair_failed_checks"]
+        self.scan()
+        self.assertFalse(self.records("check-failure"))
+        self.assertEqual(len(self.records("repair")), 1)
+
+    def test_uncertain_merge_is_never_repaired(self):
+        self.gate.failures.clear()
+        self.gate.lost_merge = True
+        self.scan()
+        self.assertEqual(len(self.records("stage")), 1)
+        self.gate.failures.add("fixed-1")
+        self.scan(3)
+        self.assertFalse(self.records("check-failure"))
+        self.assertEqual(len(self.records("repair")), 1)
+
+    def test_stale_before_send(self):
+        for _ in range(20):
+            self.scan(1)
+            if self.records("check-failure"):
+                break
+        self.assertEqual(len(self.records("check-failure")), 1)
+        self.gate.failures.clear()
+        self.scan(4)
+        self.assertEqual(len(self.records("repair")), 1)
+        self.assertFalse(self.records("stage"))

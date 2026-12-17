@@ -136,6 +136,8 @@ def _verification(state, binding):
             and engine["approval"] == binding["prd"]["sha256"]
             and engine["capacity"] == binding["worker"]["capacity"]
             and set(binding["holds"]) == set(jira["holds"]), "crossed delivery binding")
+    if engine.get("repair_failed_checks"):
+        require({"publication", "review_app", "stage"} <= binding.keys(), "missing CI correction adapters")
     if "adoptions" in binding:
         from .existing import validate
         validate(binding)
@@ -314,7 +316,22 @@ class _Preview(delivery._Cycle):
         if "adoptions" in binding:
             checks = SimpleNamespace(existing=ExistingChanges(GitHubIntegration(binding["github"]),
                                                              binding["adoptions"]))
+        if binding["engine"].get("repair_failed_checks") and rows:
+            from .stage import ProtectedStage
+            github = GitHubIntegration(binding["github"])
+            stage = ProtectedStage(github, binding["engine"], binding["stage"], lambda _: False,
+                                   adoptions=binding.get("adoptions"))
+            checks = checks or SimpleNamespace()
+            # Reconstruct only settled publication and review history. The
+            # comparison must never request a write token or submit a review.
+            checks.publish = checks.attest = self
+            checks.stage = stage
+            checks.integration = github.integration
         super().__init__(binding["engine"], self, self, self, checks, observed_at, report)
+
+    def _external(self, item, action, run):
+        require(action["id"] in self.jobs, "new external operation needs separate comparison")
+        return super()._external(item, action, False)
 
     def reserve(self, job):
         # _Cycle._record keeps freeze and decision entries in the in-memory job map.
@@ -352,7 +369,8 @@ class _Preview(delivery._Cycle):
     def _effect(self, job, invoke, *, preflight=None):
         if job["id"] not in self.jobs:
             if preflight is not None:
-                require(job["action"] == "provision" and job["packet"]["phase"] == "review"
+                require(job["action"] == "provision" and (job["packet"]["phase"] == "review"
+                        or (self.config.get("repair_failed_checks") and job["packet"]["phase"] == "repair"))
                         and preflight(), "cannot preview an unverified candidate")
             self._intent(job, "reserve")
 
