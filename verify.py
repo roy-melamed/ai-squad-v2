@@ -9,6 +9,8 @@ from ai_squad.v2.pilot import run_pilot
 
 
 REQUIRED = {
+    "existing_pr_review": "test_existing.Existing.test_reuses_once_and_recovers_approval_then_verifies_frozen_revision",
+    "existing_pr_drift": "test_existing.Existing.test_changed_after_provision_retires_without_dispatching",
     "paired_observation": "test_previously_delivered_action_never_replays",
     "live_recovery": "test_lost_worker_and_tracker_ack_recover_without_replay",
     "live_fence": "test_rollback_cannot_overlap_and_keeps_receipts",

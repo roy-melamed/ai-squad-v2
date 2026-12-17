@@ -36,3 +36,10 @@ scoped author, independent review identity, protected staging checks and
 frozen checkout path. Read back each external operation separately. Only a
 verified independent verdict may be submitted. A review identity alone is
 insufficient. Keep queued tests distinct from an acknowledged test run.
+
+When work already has an open change, reconcile it before creating a repair.
+An authorized generation can start with independent review of a verified,
+pinned existing change. Preserve authorship, exclude its original implementer
+from review and retest, and verify the exact baseline and candidate again at
+delivery. Require fresh review and the usual protected integration evidence.
+Hold mismatches for reconciliation. See [existing changes](../../publication.md#review-an-existing-change-once).

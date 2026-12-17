@@ -201,7 +201,7 @@ class _Cycle:
             self._hold({"id": job["outcome"]}, "current observation or authorization changed")
             return
         if preflight is not None and not preflight():
-            self._hold({"id": job["outcome"]}, "frozen integration evidence changed before delivery")
+            self._hold({"id": job["outcome"]}, "candidate evidence changed before delivery")
             return
         if not self._record(job):
             return
@@ -395,6 +395,14 @@ class _Cycle:
         ):
             return "provisioned scope or evidence changed"
         preflight = None
+        source = getattr(self.checks, "existing", None)
+        existing = source.candidate(item["id"]) if source is not None else None
+        changed = False
+        if existing is not None and phase == "review" and attempt == 0:
+            def preflight():
+                nonlocal changed
+                changed = not source.current(item["id"], existing)
+                return not changed
         if phase == "test":
             def preflight():
                 proof = self._proof(item, review["revision"], review)
@@ -413,6 +421,14 @@ class _Cycle:
                             binding=binding)
             self._effect(job, lambda reserved: self.worker.send(reserved, reserved["packet"]),
                          preflight=preflight)
+        if changed:
+            # A provisioned reviewer whose input changed has no work receipt.
+            # Retire that exact unused lease without dispatching a replacement.
+            if provision is not None:
+                unused = dict(provision, worker=binding["worker"],
+                              packet=dict(provision["packet"], binding=binding))
+                self._retirement(item, unused, True)
+            return "existing change requires reconciliation"
         return None
 
     def _retirement(self, item, job, run):
@@ -576,6 +592,17 @@ class _Cycle:
         verifiers = set()
         phase, attempt, last, review = "assess", 0, None, None
         published = None
+        source = getattr(self.checks, "existing", None)
+        existing = source.candidate(item["id"]) if source is not None else None
+        if existing is not None:
+            if (existing["base"], existing["criterion"]) != (candidate, item["criterion"]):
+                return view("held", "existing change requires reconciliation")
+            candidate = existing["revision"]
+            revisions.append(candidate)
+            authors.add(existing["author"])
+            producers.update(authors)
+            references.append(existing["reference"])
+            phase = "review"
         while True:
             integration = None
             if phase == "test":

@@ -50,7 +50,9 @@ def policy_read(pin, repo, ident):
 class ProtectedStage:
     """Only the live supervisor constructs this adapter inside the writer fence."""
 
-    def __init__(self, github, engine, policy, permitted, *, request=_request, credential=app_token, put=_token_request):
+    def __init__(self, github, engine, policy, permitted, *, request=_request, credential=app_token, put=_token_request,
+                 adoptions=None):
+        self.adoptions = adoptions or {}
         self.github, self.engine = github, deepcopy(engine)
         self.policy, self.permitted, self.request = deepcopy(policy), permitted, request
         self.credential, self.put = credential, put
@@ -81,11 +83,21 @@ class ProtectedStage:
         context = self.github._context(self.engine, item, job["revision"], review)
         return item, review, route, context
 
+    def _source(self, job, number, *, merged=False):
+        from .existing import target
+        adopted = target(self.github, self.adoptions, job, job["packet"]["review"], merged=merged)
+        if adopted:
+            pin, _ = adopted
+            _require(pin["number"] == number)
+            return pin["ref"], pin["author"]
+        return self.policy["routes"][job["outcome"]]["prefix"] + job["revision"], self.policy["author"]
+
     def _open(self, job):
         _, review, route, context = self._scope(job)
         principal, head, base, _, number, ident, pull = context
         git = self.github
         p = git.policy
+        ref, author = self._source(job, number)
         repo = git.get(git.root)
         _require(_id(repo["id"]) == p["repository_id"] and repo["full_name"] == p["repository"]
                  and repo["default_branch"] != "stage" and repo["allow_merge_commit"] is True)
@@ -94,8 +106,8 @@ class ProtectedStage:
                  and pr["draft"] is False and pr["mergeable"] is True and pr["mergeable_state"] == "clean"
                  and pr["base"]["ref"] == "stage" and pr["base"]["sha"] == base
                  and pr["head"]["sha"] == head and head != base
-                 and pr["head"]["ref"] == route["prefix"] + head
-                 and _id(pr["user"]["id"]) == self.policy["author"])
+                 and pr["head"]["ref"] == ref
+                 and _id(pr["user"]["id"]) == author)
         for side in ("base", "head"):
             origin = pr[side]["repo"]
             _require(_id(origin["id"]) == p["repository_id"] and origin["full_name"] == p["repository"])
@@ -104,7 +116,7 @@ class ProtectedStage:
         minimum, protection = git._stage(base)
         _require(minimum >= 1)
         now = datetime.now(timezone.utc).replace(tzinfo=None)
-        approval = git._reviews(pull, review, ident, principal, self.policy["author"], minimum, now)
+        approval = git._reviews(pull, review, ident, principal, author, minimum, now)
         _require(approval["state"] == "APPROVED")
         git._checks(head, now, pre_merge=True)
         owner, name = p["repository"].split("/")
@@ -184,6 +196,8 @@ class ProtectedStage:
         # server-side. With a single direct child and no bypass or rewinds,
         # no newer stage can be a proper ancestor of the leased head.
         self._strict_base(base)
+        if job["outcome"] in self.adoptions:
+            self._source(job, int(pull.rsplit("/", 1)[1]))
         self._destination(job, pull)
         self.put("PUT", pull + "/merge", credential, dict(sha=job["revision"], merge_method="merge"))
         # A successful HTTP response is never sufficient for test dispatch.
@@ -191,13 +205,14 @@ class ProtectedStage:
 
     def readback(self, job):
         item, review, route, context = self._scope(job)
-        _, head, _, _, _, _, pull = context
+        _, head, _, _, number, _, pull = context
         git = self.github
         pr = git.get(pull)
         if pr["merged"] is not True:
             return None
-        _require(pr["head"]["ref"] == route["prefix"] + head
-                 and _id(pr["user"]["id"]) == self.policy["author"])
+        ref, author = self._source(job, number, merged=True)
+        _require(pr["head"]["ref"] == ref
+                 and _id(pr["user"]["id"]) == author)
         proof = git.integration(self.engine, item, head, review)
         if proof is None:
             return None

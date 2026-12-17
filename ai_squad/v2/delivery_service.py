@@ -14,6 +14,7 @@ import time
 
 from . import delivery, intake, service, successor
 from .broker import run_cycle
+from .existing import ExistingChanges
 from .delivery import DeliveryLedger, scan_once
 from .delivery_jira import DeliveryJira
 from .dispatch import digest
@@ -135,6 +136,9 @@ def _verification(state, binding):
             and engine["approval"] == binding["prd"]["sha256"]
             and engine["capacity"] == binding["worker"]["capacity"]
             and set(binding["holds"]) == set(jira["holds"]), "crossed delivery binding")
+    if "adoptions" in binding:
+        from .existing import validate
+        validate(binding)
     if "publication" in binding or "review_app" in binding:
         from .publication import Publisher
         from .reviewer import ReviewSubmission
@@ -303,7 +307,11 @@ class _Preview(delivery._Cycle):
         self.selector = SimpleNamespace(config=binding["worker"])
         delivery._config(binding["engine"], self)
         report = dict(errors=[], held=[], overdue=[], outcomes={})
-        super().__init__(binding["engine"], self, self, self, None, observed_at, report)
+        checks = None
+        if "adoptions" in binding:
+            checks = SimpleNamespace(existing=ExistingChanges(GitHubIntegration(binding["github"]),
+                                                             binding["adoptions"]))
+        super().__init__(binding["engine"], self, self, self, checks, observed_at, report)
 
     def reserve(self, job):
         # _Cycle._record keeps freeze and decision entries in the in-memory job map.
@@ -340,7 +348,9 @@ class _Preview(delivery._Cycle):
 
     def _effect(self, job, invoke, *, preflight=None):
         if job["id"] not in self.jobs:
-            require(preflight is None, "cannot preview an unverified integration")
+            if preflight is not None:
+                require(job["action"] == "provision" and job["packet"]["phase"] == "review"
+                        and preflight(), "cannot preview an unverified candidate")
             self._intent(job, "reserve")
 
 
@@ -464,6 +474,8 @@ def _grant(state, binding, registry, document):
 class _Checks:
     def __init__(self, binding, ledger, fence):
         self.github = GitHubIntegration(binding["github"])
+        self.adoptions = binding.get("adoptions", {})
+        self.existing = ExistingChanges(self.github, self.adoptions)
         self.diagnostics = {}
         self.binding, self.ledger, self.fence = binding, ledger, fence
 
@@ -576,10 +588,12 @@ def _scan(registry, document, project, slots):
             from .publication import Publisher
             from .reviewer import ReviewSubmission
             checks.publish = Publisher(checks.github, engine, binding["publication"], permitted)
-            checks.attest = ReviewSubmission(checks.github, engine, binding["review_app"], permitted)
+            checks.attest = ReviewSubmission(checks.github, engine, binding["review_app"], permitted,
+                                       adoptions=checks.adoptions)
         if "stage" in binding:
             from .stage import ProtectedStage
-            checks.stage = ProtectedStage(checks.github, engine, binding["stage"], permitted)
+            checks.stage = ProtectedStage(checks.github, engine, binding["stage"], permitted,
+                                       adoptions=checks.adoptions)
         def read():
             page = tracker.read()
             blocked = intake_holds()

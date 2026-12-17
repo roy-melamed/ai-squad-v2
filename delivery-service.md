@@ -293,3 +293,8 @@ and a positive PR number. Check the same restrictions inside the executable,
 including the exact bot logins. Reject all other requests before transport.
 Use a separate restricted policy reader for the complete ruleset bypass list.
 The reviewer and publisher remain separate from both read capabilities.
+
+To start an outcome with fresh review of an existing PR, pin the exact
+[existing change](publication.md#review-an-existing-change-once) in the private
+registry before comparison. Verify the proposed first action is review.
+Changing the source or grant requires a new comparison.

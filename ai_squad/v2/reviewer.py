@@ -80,7 +80,9 @@ def app_token(policy, github, actor, *, publisher=False, request=_token_request)
 class ReviewSubmission:
     """Bind a previously verified, independent worker PASS to one exact PR head."""
 
-    def __init__(self, github, engine, policy, permitted, *, credential=app_token, request=_token_request):
+    def __init__(self, github, engine, policy, permitted, *, credential=app_token, request=_token_request,
+                 adoptions=None):
+        self.adoptions = adoptions or {}
         self.github, self.engine, self.policy = github, engine, policy
         self.permitted, self.credential, self.request = permitted, credential, request
         _require(set(policy) == {"key", "identity", "principal", "author"}
@@ -94,15 +96,26 @@ class ReviewSubmission:
         head, base = _sha(job["revision"]), _sha(packet["input_revision"])
         binding = review["packet"]["binding"]
         principal = self.policy["principal"]
-        number = int(published["native_id"])
-        url = f'https://github.com/{p["repository"]}/pull/{_id(number)}'
+        from .existing import target
+        adopted = target(self.github, self.adoptions, job, review)
+        if adopted:
+            route, url = adopted
+            _require(published is None and principal == route["principal"])
+            number, author = route["number"], route["author"]
+            records = (review,)
+        else:
+            _require(isinstance(published, dict))
+            number, author = int(published["native_id"]), self.policy["author"]
+            url = f'https://github.com/{p["repository"]}/pull/{_id(number)}'
+            _require(published["action"] == "publish" and published["status"] == "pass"
+                     and published["evidence"] == url)
+            records = (review, published)
         _require(head != base and job["action"] == "attest" and job["worker"] == "review-submission"
-                 and job["project"] == p["project"] and published["action"] == "publish"
-                 and published["status"] == review["status"] == "pass"
-                 and published["evidence"] == url and review["action"] == review["packet"]["phase"] == "review"
-                 and all(r[k] == job[k] for r in (review, published)
+                 and job["project"] == p["project"] and review["status"] == "pass"
+                 and review["action"] == review["packet"]["phase"] == "review"
+                 and all(r[k] == job[k] for r in records
                          for k in ("project", "outcome", "criterion", "revision"))
-                 and all(r["packet"][k] == packet[k] for r in (review, published)
+                 and all(r["packet"][k] == packet[k] for r in records
                          for k in ("repository", "generation", "input_revision"))
                  and all(packet[k] == p[k] for k in ("repository", "generation"))
                  and binding["project"] == p["project"] and binding["repository"] == p["repository"]
@@ -116,7 +129,7 @@ class ReviewSubmission:
         pull = self.github.root + "/pulls/" + str(number)
         pr = self.github.get(pull)
         _require(pr["number"] == number and pr["state"] == "open" and pr["draft"] is False
-                 and pr["merged"] is False and pr["user"]["id"] == self.policy["author"]
+                 and pr["merged"] is False and pr["user"]["id"] == author
                  and pr["base"]["sha"] == base and pr["base"]["ref"] == "stage"
                  and pr["head"]["sha"] == head and all(
                      pr[k]["repo"]["id"] == p["repository_id"] and pr[k]["repo"]["full_name"] == p["repository"]
@@ -144,7 +157,7 @@ class ReviewSubmission:
     def submit(self, job, current):
         path, _, actor, body = self._target(job)
         token = self.credential(self.policy, self.github, actor)
-        _require(self.ready(job) and current() is True and self.permitted(job) is True)
+        _require(current() is True and self.permitted(job) is True and self.ready(job))
         self.request("POST", path, token, dict(event="APPROVE", body=body, commit_id=job["revision"]), success=200)
         return self.readback(job)
 

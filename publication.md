@@ -114,3 +114,34 @@ supervisor, App keys, normal observer, worker accounts and checkouts. Permit
 only these policy queries. Never supply the credential via argv or output.
 Missing bypass information is unknown and blocks readiness. The publisher
 and reviewer Apps need no administration access.
+
+### Review an existing change once
+
+A new authorized generation may bind an existing, open, same-repository pull
+request to one outcome. Use this only after reconciling the actual author,
+existing work, scope and prior effects. The optional top-level `adoptions`
+map is keyed by outcome. Each entry contains `author_principal` (the verified
+original implementation identity) and `pull`, with exactly these fields.
+
+| Field | Meaning |
+| --- | --- |
+| `number`, `author` | Positive integer PR number and original GitHub author ID |
+| `ref`, `head` | Exact source branch and single direct child commit of stage |
+| `base`, `criterion` | Approved stage baseline and criterion matching the ordinary publication route |
+| `principal` | The distinct technical reviewer bound to the review App |
+
+Keep the ordinary publication, review and protected stage configuration.
+Only the pinned technical reviewer may have the review capability. Give the
+reviewer an isolated read-only source at the exact head with its parent
+available. No previous review counts as a new worker result. Preview checks
+the remote candidate before proposing review. Delivery checks again before
+provision and dispatch. A mismatched or unavailable change cannot fall
+through to ordinary assessment, repair or publication.
+
+The reviewer must explicitly authorize approval on that head. The original
+author is excluded from review and frozen testing. A rejected candidate
+follows the ordinary bounded repair path from the pinned base. A correction
+must be a new commit and uses the configured publisher. Read back any
+uncertain effects before proceeding. Reconcile any prior PR separately.
+No branch cleanup, approval of changed work or live permission follows
+from adding this entry.
