@@ -96,3 +96,20 @@ checks before provisioning, delivery, approval and integration. The extra
 review cannot extend the repair budget, substitute for an independent
 verdict, replay an uncertain delivery or resume a refusal. Another failure
 returns to investigation. Keep the original verdict and all receipts.
+
+### Retest after a test environment failure
+
+Investigate the failed test, preserve its result and retire its lease. Reproduce
+the failure in the service environment and independently verify the correction.
+Only side-effect-free testing is eligible. An operator may then authorize a
+new binding with one entry in `engine.frozen_retests` for that outcome. Its
+value is the SHA-256 of the canonical JSON array of the original test job and
+its failed receipt. The default is disabled. Recheck all original integration
+evidence, dependencies, approvals and the current protected candidate before
+provisioning and delivery.
+
+Use a fresh session. The tester may retain its identity and must remain
+independent of the authors and reviewers. A failed retest returns to
+investigation. Preserve the pin through acceptance and readback. Never use
+this path for a refusal, uncertain effect, new publication, paid call,
+persistent test data or a second attempt at a one-time external effect.
