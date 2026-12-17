@@ -388,7 +388,9 @@ class _Cycle:
         cancelled = self._cancelled(item) if action == "provision" else set()
         for job, receipt in self._records(item, action):
             packet = job["packet"]
-            if job["id"] in cancelled:
+            # A cancelled correction consumes its provision opportunity.
+            # Oscillating check evidence must never mint a new reservation.
+            if job["id"] in cancelled and not packet.get("failed_check"):
                 continue
             if (packet["input_revision"], packet["phase"], packet["attempt"]) == (
                 item["revision"], phase, attempt,
@@ -763,6 +765,8 @@ class _Cycle:
             job, receipt = self._phase_record(item, phase, phase, attempt)
             if job is None:
                 provision, proof = self._phase_record(item, "provision", phase, attempt)
+                if failed and provision and provision["id"] in self._cancelled(item):
+                    return view("held", "failed check requires reconciliation", candidate=candidate, last=last)
                 if provision and (not _terminal(proof) or proof["status"] != "pass"):
                     return view("held", "provision readback", candidate=candidate, last=last)
                 if run:

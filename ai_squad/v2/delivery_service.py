@@ -334,6 +334,7 @@ class _Preview(delivery._Cycle):
         if action["action"] == "stage" and action["id"] not in self.jobs:
             if run and self.checks.stage.ready(action):
                 self._intent(action, "reserve")
+                self._record(action)
             return None
         require(action["id"] in self.jobs, "new external operation needs separate comparison")
         return super()._external(item, action, False)

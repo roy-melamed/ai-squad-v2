@@ -280,6 +280,13 @@ class Correction(unittest.TestCase):
             preview = _Preview(binding, 1, before, db)
             self.assertIsNone(preview._external({}, self.records("stage")[0], True))
             self.assertFalse(preview.operations)
+        with patch.object(stage.ProtectedStage, "ready", return_value=True):
+            preview = _Preview(binding, 1, before, db)
+            job = self.records("stage")[0]
+            preview._external({}, job, True)
+            self.assertEqual(preview.jobs[job["id"]], (job, None))
+            preview._external({}, job, True)
+            self.assertEqual(len(preview.operations["issue"]), 1)
 
     def test_read_error_retires_unused_worker(self):
         for _ in range(20):
@@ -294,6 +301,14 @@ class Correction(unittest.TestCase):
         self.assertEqual(len(self.records("repair")), 1)
         self.assertEqual(sum(j["packet"]["work"] == provision["id"]
                              for j in self.records("retire")), 1)
+
+        count = len(self.records("provision"))
+        for _ in range(3):
+            self.scan(2)
+            with patch.object(self.gate, "failed_checks", return_value=None):
+                self.scan(2)
+        self.assertEqual(len(self.records("provision")), count)
+        self.assertFalse(self.f.worker.bindings)
 
     def test_stale_before_send(self):
         for _ in range(20):
