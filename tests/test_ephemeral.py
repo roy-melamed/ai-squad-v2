@@ -133,7 +133,25 @@ os._exit(0)
         self.assertEqual(receipt, self.worker.retire(retire))
         self.assertEqual(self.events(), [["start", "provision", "assess", "retire"]])
 
+    def test_unused_expired_lease_has_exact_cancellation_receipt(self):
+        self.config.update(timeout=1, lease_seconds=1.5)
+        self.start()
+        binding = self.worker.provision(self.job())["binding"]
+        for _ in range(100):
+            if self.worker.available("one", "repo", "assess", ["first"]):
+                break
+            time.sleep(0.04)
+        self.restart()
+        job = self.job("retire", binding)
+        job["packet"]["work"] = "wrong"
+        self.assertIsNone(self.worker.retire(job))
+        job["packet"]["work"] = "provision"
+        self.assertEqual(self.worker.retire(job)["status"], "pass")
+        self.assertEqual(self.worker.readback(job)["evidence"], "unused lease closed")
+        self.assertEqual(self.events(), [["start", "provision"]])
+
     def test_capacity_and_parallel_reservation(self):
+        self.config.update(timeout=5, lease_seconds=15)
         self.start()
         available = lambda: self.worker.available("one", "repo", "assess", ["first"])
         self.assertTrue(available())

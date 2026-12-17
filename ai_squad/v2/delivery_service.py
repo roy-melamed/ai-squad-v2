@@ -489,7 +489,38 @@ class _Checks:
         require(config == self.binding["engine"]
                 and (self.ledger.rows() or snapshot["watermark"] == self.binding["watermark"]),
                 "initial comparison changed")
+        self.admitted = {item["id"]: item for item in snapshot["outcomes"]}
         return dict(self.fence(), verified=True, writer=True)
+
+    def proof_current(self, job):
+        """Reconstruct from durable receipts, even during split write recovery."""
+        packet = job["packet"]
+        item = dict(id=job["outcome"], criterion=job["criterion"], revision=packet["input_revision"])
+        rows = [(j, r) for j, r in self.ledger.rows() if j["outcome"] == item["id"]
+                and j["criterion"] == item["criterion"] and r and r["status"] == "pass"
+                and j["packet"]["generation"] == packet["generation"]
+                and j["packet"]["input_revision"] == item["revision"]]
+        if job["action"] == "project":
+            view = packet["intent"]["projection"]
+            if view["state"] not in ("acceptance", "accepted"):
+                return True
+            tests = [j for j, r in rows if j["action"] == "test" and j["revision"] == view["candidate"]
+                     and r["evidence"] == view["last_result"]]
+            if len(tests) != 1:
+                return False
+            packet = tests[0]["packet"]
+        proof = packet["integration"]
+        reviews = [r for j, r in rows if j["action"] == "review" and j["revision"] == proof["revision"]
+                   and r["native_id"] == proof["review"]]
+        if len(reviews) != 1:
+            return False
+        review = reviews[0]
+        if "publication" in self.binding:
+            approvals = [r for j, r in rows if j["action"] == "attest" and j["packet"]["review"] == review]
+            if len(approvals) != 1:
+                return False
+            review = dict(review, attested=True, evidence=approvals[0]["evidence"])
+        return self.integration(self.binding["engine"], item, proof["revision"], review) == proof
 
 
 class _Workers(EphemeralWorker):
@@ -541,10 +572,14 @@ def _scan(registry, document, project, slots):
             if not (job in ledger.pending() and fence() == grant and key not in intake_holds()):
                 return False
             if job["action"] == "project":
-                # The tracker verifies native identity at every split write boundary.
-                return True
+                # Split writes change the issue. Jira verifies their native history.
+                return checks.proof_current(job) and fence() == grant
+            if (job["action"] in ("provision", "test") and job["packet"]["phase"] == "test"
+                    and not checks.proof_current(job)):
+                return False
             item, _, _, valid = tracker._issue(key)
-            return valid and item["authorized"] and not item["held"] and item["dependencies_ready"]
+            return (valid and item["authorized"] and not item["held"] and item["dependencies_ready"]
+                    and item == checks.admitted.get(key) and fence() == grant)
 
         def room():
             if not slots or worker.started:
@@ -575,6 +610,7 @@ def _scan(registry, document, project, slots):
 
         tracker = DeliveryJira(binding["jira"], authorize=permitted, ledger=ledger,
                                authorize_comment=follow_on, predecessors=bridges)
+        checks = _Checks(binding, ledger, fence)
         recovery_errors = 0
         for job in ledger.pending():
             if job["action"] == "project":
@@ -583,7 +619,6 @@ def _scan(registry, document, project, slots):
                 except Exception:
                     # The original reservation remains unknown until independent readback.
                     recovery_errors += 1
-        checks = _Checks(binding, ledger, fence)
         if "publication" in binding:
             from .publication import Publisher
             from .reviewer import ReviewSubmission

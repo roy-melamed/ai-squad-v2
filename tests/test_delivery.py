@@ -350,6 +350,28 @@ class DeliveryTests(unittest.TestCase):
                                  "consumed reply missing, changed or conflicting")
                 self.assertEqual([job["action"] for job in self.worker.calls], ["provision"])
 
+    def test_lost_proof_retires_unused_lease(self):
+        for _ in range(20):
+            self.scan()
+            if any(j["action"] == "provision" and j["packet"]["phase"] == "test" for j in self.worker.calls):
+                break
+        else:
+            self.fail("missing test provision")
+        self.checks.integrated = False
+        self.tracker.items["other"] = dict(deepcopy(self.tracker.items["issue"]), id="other", projection=None)
+        for i in range(20):
+            if i == 3:
+                self.ledger = DeliveryLedger(self.root, "demo", existing=True)
+            self.assertEqual(self.scan()["outcomes"]["issue"]["state"], "held")
+        self.assertTrue(any(j["outcome"] == "other" for j in self.worker.calls))
+        self.assertFalse(any(j["action"] == "test" for j in self.worker.calls))
+        self.assertFalse(self.worker.bindings)
+        self.checks.integrated = True
+        for _ in range(12):
+            self.scan()
+        self.assertEqual(sorted(j["outcome"] for j in self.worker.calls if j["action"] == "test"),
+                         ["issue", "other"])
+
     def test_manifest_bound_during_provision_and_actual_test(self):
         self.config["require_manifest"] = True
         base = self.checks.integration
@@ -379,6 +401,9 @@ class DeliveryTests(unittest.TestCase):
         marker["id"] = 2
         self.assertEqual(self.scan()["outcomes"]["issue"]["state"], "held")
         self.assertFalse(any(job["action"] == "test" for job in self.worker.calls))
+        self.assertFalse(self.worker.bindings)
+        self.scan()
+        self.assertFalse(self.worker.bindings)
         marker["id"] = 1
         self.until("acceptance")
         [test] = [job for job in self.worker.calls if job["action"] == "test"]

@@ -314,6 +314,9 @@ class GitHubIntegration:
                     and _time(item["submitted_at"]) <= merged):
                 approvals.add(who)
         _require(len(approvals) >= minimum)
+        if receipt.get("attested"):
+            _require(review["state"] == "APPROVED" and review["body"] ==
+                     f'Technical PASS {receipt["revision"]}\nReservation {receipt["id"]}')
         if review["state"] == "COMMENTED":
             _require(not minimum and principal in self.policy.get("comment_reviewers", [])
                      and review["body"].splitlines()[:2] == [

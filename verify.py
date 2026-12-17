@@ -28,6 +28,10 @@ REQUIRED = {
 
 
 DELIVERY_REQUIRED = {
+    "withdrawn_permission": "test_delivery_service.Supervisor.test_revoked_at_send",
+    "recovery_ci": "test_delivery_service.Supervisor.test_split_acceptance_revalidates_ci",
+    "lease_recovery": "test_delivery.DeliveryTests.test_lost_proof_retires_unused_lease",
+    "approval_binding": "test_existing.Existing.test_changed_app_reservation_blocks_merge",
     "existing_pr_review": "test_existing.Existing.test_reuses_once_and_recovers_approval_then_verifies_frozen_revision",
     "existing_pr_drift": "test_existing.Existing.test_changed_after_provision_retires_without_dispatching",
     "existing_pr_rejected": "test_existing.Existing.test_negative_review_drift_stops_derived_repair",

@@ -744,6 +744,63 @@ for line in sys.stdin:
         self.assertEqual(result["items"]["ABC-1"]["decision"]["operations"], [])
         self.assertEqual(result["items"]["ABC-1"]["decision"]["state"], "held")
 
+    def test_revoked_at_send(self):
+        jira = self.binding["jira"]
+        jira["routes"]["ABC-1"]["question"] = jira_fixture.QUESTION
+        self.binding["watermark"] = DeliveryJira(jira).read()["watermark"]
+        self.grant["binding"] = service.digest(self.binding)
+        write(self.registry, self.document)
+        self.prepare()
+        self.run_mode()
+        self.jira.comment("owner", jira_fixture.jira._body("proceed q1 " + git_fixture.BASE))
+        self.run_mode()
+        original = runner._Workers.send
+        attempts = []
+
+        def revoke(worker, job, packet):
+            attempts.append(job["action"])
+            self.jira.history[:] = [x for x in self.jira.history if x["author"]["accountId"] != "owner"]
+            self.jira.fields["updated"] = "revoked"
+            return original(worker, job, packet)
+
+        with patch.object(runner._Workers, "send", revoke):
+            report = runner._scan(self.registry, self.document, "ABC", 1)
+            self.assertEqual(attempts, ["assess"])
+            self.assertFalse(DeliveryJira(jira).read()["outcomes"][0]["replies"])
+            self.assertTrue(report["errors"])
+            runner._scan(self.registry, self.document, "ABC", 1)
+        self.assertEqual(attempts, ["assess"])
+        self.assertEqual([r for j, r in runner._rows(self.folder, "ABC") if j["action"] == "assess"], [None])
+
+    def test_split_acceptance_revalidates_ci(self):
+        self.jira.oauth()
+        self.jira.empty_screen = self.jira.lost = True
+        del self.binding["jira"]["write_credential"]
+        write(self.registry, self.document)
+        self.grant["binding"] = service.digest(self.binding)
+        self.prepare()
+
+        def cycle():
+            return runner._scan(self.registry, self.document, "ABC", 1)
+
+        for _ in range(14):
+            if cycle()["states"].get("ABC-1") == "acceptance":
+                break
+        else:
+            self.fail("never scheduled acceptance")
+        self.jira.lost = False
+        checks = self.github.responses[git_fixture.runs(git_fixture.FROZEN)]["check_runs"]
+        checks[0]["conclusion"] = "failure"
+        count = len(self.jira.posts)
+        for _ in range(2):
+            self.assertEqual(cycle()["states"]["ABC-1"], "held")
+            self.assertEqual(len(self.jira.posts), count)
+        checks[0]["conclusion"] = "success"
+        self.assertEqual(cycle()["states"]["ABC-1"], "acceptance")
+        self.assertEqual(len(self.jira.posts), count + 2)
+        cycle()
+        self.assertEqual(len(self.jira.posts), count + 2)
+
     def test_delivery_supervisor_restart_full_loop_and_protected_acceptance(self):
         self.prepare()
         self.jira.lost = True

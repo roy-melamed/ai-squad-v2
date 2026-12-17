@@ -298,3 +298,18 @@ To start an outcome with fresh review of an existing PR, pin the exact
 [existing change](publication.md#review-an-existing-change-once) in the private
 registry before comparison. Verify the proposed first action is review.
 Changing the source or grant requires a new comparison.
+
+### Revalidation during delivery
+
+The supervisor compares the current Jira issue with the exact observation admitted
+for each new worker operation. A missing or edited decision stops dispatch.
+Already reserved work with an uncertain result remains pending for readback.
+
+For App submissions, protected integration verifies the exact approval text,
+review reservation and commit again. Before starting a frozen test or continuing
+an interrupted acceptance update, the supervisor reconstructs the review from
+the journal and checks the full integration proof against GitHub. If the proof
+disappears before a test assignment, the dispatcher retires only its unused
+provision. A confirmed cancellation frees capacity for other work. A new
+provision requires current proof and a distinct reservation. An uncertain
+assignment cannot be treated as an unused provision.

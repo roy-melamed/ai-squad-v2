@@ -345,9 +345,17 @@ class _Cycle:
         packet = self.jobs[record["id"]][0]["packet"]
         return {key: packet[key] for key in ("owner", "deadline", "next_check")}
 
+    def _cancelled(self, item):
+        # Only a successful retirement naming the provision itself is cancellation.
+        return {j["packet"]["work"] for j, r in self._records(item, "retire")
+                if r and r["status"] == "pass"}
+
     def _phase_record(self, item, action, phase, attempt):
+        cancelled = self._cancelled(item) if action == "provision" else set()
         for job, receipt in self._records(item, action):
             packet = job["packet"]
+            if job["id"] in cancelled:
+                continue
             if (packet["input_revision"], packet["phase"], packet["attempt"]) == (
                 item["revision"], phase, attempt,
             ):
@@ -390,7 +398,14 @@ class _Cycle:
             "expected": item["expected"], "references": references,
             "exclude_revisions": revisions, "integration": integration,
         }
-        if provision is not None and (
+        if phase == "test":
+            prior = [j for j, _ in self._records(item, "provision")
+                     if j["packet"]["phase"] == phase and j["packet"]["attempt"] == attempt
+                     and j["packet"]["input_revision"] == item["revision"]]
+            if any(j["revision"] != candidate or not _matches(j["packet"], packet) for j in prior):
+                self._cancel_unused_test(item, attempt)
+                return "provisioned scope or evidence changed"
+        elif provision is not None and (
             provision["revision"] != candidate or not _matches(provision["packet"], packet)
         ):
             return "provisioned scope or evidence changed"
@@ -405,8 +420,10 @@ class _Cycle:
                 return not changed
         if phase == "test":
             def preflight():
+                nonlocal changed
                 proof = self._proof(item, review["revision"], review)
-                return _encode(proof) == _encode(integration)
+                changed = _encode(proof) != _encode(integration)
+                return not changed
 
         if binding is None:
             available = getattr(self.worker, "available", None)
@@ -414,6 +431,9 @@ class _Cycle:
                 self.config["project"], self.config["repository"], phase, sorted(excluded),
             ) is not True:
                 return "worker capacity or capability unavailable"
+            cancelled = self._cancelled(item)
+            if cancelled:
+                identity.append(sorted(cancelled))
             job = self._job(item, "provision", candidate, "provisioner", identity, **packet)
             self._effect(job, self.worker.provision, preflight=preflight)
         else:
@@ -428,6 +448,8 @@ class _Cycle:
                 unused = dict(provision, worker=binding["worker"],
                               packet=dict(provision["packet"], binding=binding))
                 self._retirement(item, unused, True)
+            if phase == "test":
+                return "current CI and protected integration"
             return "existing change requires reconciliation"
         return None
 
@@ -495,6 +517,17 @@ class _Cycle:
                                                              "digest": proof.get("digest")}):
                 return None
         return proof
+
+    def _cancel_unused_test(self, item, attempt):
+        job, receipt = self._phase_record(item, "provision", "test", attempt)
+        if not receipt or receipt["status"] != "pass":
+            return
+        binding = receipt["binding"]
+        if any(j["packet"].get("binding") == binding for j, _ in self._records(item)):
+            # Never cancel in-flight, uncertain or previously retired work.
+            return
+        unused = dict(job, worker=binding["worker"], packet=dict(job["packet"], binding=binding))
+        self._retirement(item, unused, True)
 
     def _retire_stale(self, item, records, run):
         for job, receipt in records:
@@ -621,6 +654,8 @@ class _Cycle:
                         return view("held", waiting, candidate=candidate, last=last)
                 integration = self._proof(item, candidate, review)
                 if integration is None:
+                    if run:
+                        self._cancel_unused_test(item, attempt)
                     return view("held", "current CI and protected integration", candidate=candidate, last=last)
                 candidate = integration["frozen"]
                 if candidate not in revisions:
@@ -704,7 +739,7 @@ class _Cycle:
                         return view("held", "independent review readback", candidate=candidate, last=last)
                     last = submitted["evidence"]
                     references.append(last)
-                    review = {**receipt, "evidence": last}
+                    review = {**receipt, "evidence": last, "attested": True}
                 phase = "test"
                 continue
             if phase == "test" and _encode(job["packet"]["integration"]) != _encode(integration):

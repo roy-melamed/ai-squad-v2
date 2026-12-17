@@ -202,11 +202,20 @@ class EphemeralWorker:
         else:
             binding = packet["binding"]
             lease = binding["lease"]
-            row = db.execute("""SELECT binding,job,terminal,identity FROM leases JOIN requests
-                ON leases.id=requests.lease WHERE lease=? AND live=1
+            row = db.execute("""SELECT binding,job,terminal,identity,live FROM leases JOIN requests
+                ON leases.id=requests.lease WHERE lease=?
                 ORDER BY step DESC LIMIT 1""", (lease,)).fetchone()
             _require(row and row[0] == _encode(binding) and row[2]
-                     and job["worker"] == binding["worker"] and _alive(row[3]))
+                     and job["worker"] == binding["worker"])
+            if row[4]:
+                _require(_alive(row[3]))
+            else:
+                # A dead lease is proof only for an unused, settled provision.
+                _require(step == 2 and json.loads(row[1])["action"] == "provision"
+                         and row[3] and not _alive(row[3]))
+                terminal = _encode(dict(job, native_id=native, status="pass",
+                                        session=binding["session"], lease=lease,
+                                        evidence="unused lease closed"))
             prior = json.loads(row[1])
             _require(all(job[k] == prior[k] for k in ("outcome", "criterion", "revision")))
             if prior["action"] == "provision":

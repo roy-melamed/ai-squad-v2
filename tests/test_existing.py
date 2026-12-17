@@ -53,6 +53,20 @@ class Existing(unittest.TestCase):
         f.checks.stage = gates.stage
         f.checks.integration = gates.git.integration
 
+    def test_changed_app_reservation_blocks_merge(self):
+        self.gates.pr["mergeable"] = False
+        for _ in range(10):
+            self.f.scan()
+        job = next(j for j, r in self.f.ledger.rows() if j["action"] == "attest" and r)
+        approval = self.gates.responses[data.REVIEWS][0]
+        approval["body"] = "Technical PASS " + data.HEAD + "\nReservation " + "0" * 64
+        with self.assertRaises(ValueError):
+            self.f.checks.attest.readback(job)
+        self.gates.pr["mergeable"] = True
+        for _ in range(10):
+            self.f.scan()
+        self.assertFalse(self.gates.writes)
+
     def test_reuses_once_and_recovers_approval_then_verifies_frozen_revision(self):
         f = self.f
         for _ in range(22):

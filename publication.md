@@ -67,7 +67,8 @@ a scripted scanner and injected transports.
 
 ### Dedicated publisher App
 
-Alternatively specify `app_identity` in the publication and stage policies.
+The live supervisor requires `app_identity` in both publication and stage
+policies. The token-only option is for the standalone publication adapter.
 Both use the same pinned publisher credential path. The file holds numeric
 `app` and private `pem` fields and the publication digest pins its exact bytes.
 Verify the App ID, installation, owner and slug as for review. Its author is
