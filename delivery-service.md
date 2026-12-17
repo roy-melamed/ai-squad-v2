@@ -313,3 +313,7 @@ disappears before a test assignment, the dispatcher retires only its unused
 provision. A confirmed cancellation frees capacity for other work. A new
 provision requires current proof and a distinct reservation. An uncertain
 assignment cannot be treated as an unused provision.
+
+An unchanged candidate can request acceptance using its matching successful
+assessment and confirmed retirement. This excludes diagnostics and outcomes
+that went through repair, review or integration.

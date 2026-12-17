@@ -772,6 +772,29 @@ for line in sys.stdin:
         self.assertEqual(attempts, ["assess"])
         self.assertEqual([r for j, r in runner._rows(self.folder, "ABC") if j["action"] == "assess"], [None])
 
+    def test_unchanged_assessment_reaches_acceptance(self):
+        fixture = self.root / "worker"
+        fixture.write_text(fixture.read_text().replace("result.update(status='fail')", "result.update(status='pass')"))
+        for profile in self.binding["worker"]["profiles"]:
+            profile["sha256"] = service.file_hash(fixture)
+        write(self.registry, self.document)
+        self.grant["binding"] = service.digest(self.binding)
+        self.prepare()
+        for _ in range(5):
+            self.run_mode()
+        jira = DeliveryJira(self.binding["jira"])
+        view = jira.read()["outcomes"][0]["projection"]
+        self.assertEqual(view["state"], "acceptance")
+        self.assertEqual(view["candidate"], git_fixture.BASE)
+        reply = "accept " + view["question"]["id"] + " " + git_fixture.BASE
+        self.jira.comment("owner", jira_fixture.jira._body(reply))
+        self.run_mode()
+        self.assertEqual(jira.read()["outcomes"][0]["projection"]["state"], "accepted")
+        self.assertEqual(self.run_mode()["reports"]["ABC"]["reservations"], 0)
+        work = [j["action"] for j, _ in runner._rows(self.folder, "ABC")
+                if j["action"] in ("assess", "repair", "review", "test")]
+        self.assertEqual(work, ["assess"])
+
     def test_split_acceptance_revalidates_ci(self):
         self.jira.oauth()
         self.jira.empty_screen = self.jira.lost = True

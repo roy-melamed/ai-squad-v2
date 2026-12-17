@@ -504,6 +504,16 @@ class _Checks:
             view = packet["intent"]["projection"]
             if view["state"] not in ("acceptance", "accepted"):
                 return True
+            if view["candidate"] == item["revision"]:
+                # An unchanged baseline needs the original assessment, no merge.
+                assessments = [j for j, r in rows if j["action"] == "assess"
+                               and j["revision"] == item["revision"] and r["evidence"] == view["last_result"]]
+                return (item["id"] not in self.binding["engine"].get("diagnostics", [])
+                        and len(assessments) == 1
+                        and not any(j["action"] in ("repair", "review", "test") for j, _ in rows)
+                        and any(j["action"] == "retire" and j["packet"]["work"] == assessments[0]["id"]
+                                and j["packet"]["binding"] == assessments[0]["packet"]["binding"]
+                                for j, _ in rows))
             tests = [j for j, r in rows if j["action"] == "test" and j["revision"] == view["candidate"]
                      and r["evidence"] == view["last_result"]]
             if len(tests) != 1:

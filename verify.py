@@ -28,6 +28,7 @@ REQUIRED = {
 
 
 DELIVERY_REQUIRED = {
+    "unchanged_acceptance": "test_delivery_service.Supervisor.test_unchanged_assessment_reaches_acceptance",
     "withdrawn_permission": "test_delivery_service.Supervisor.test_revoked_at_send",
     "recovery_ci": "test_delivery_service.Supervisor.test_split_acceptance_revalidates_ci",
     "lease_recovery": "test_delivery.DeliveryTests.test_lost_proof_retires_unused_lease",
