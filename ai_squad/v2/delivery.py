@@ -112,6 +112,12 @@ def _terminal(receipt):
     return receipt is not None and receipt["status"] in _TERMINAL
 
 
+def _denied(job, receipt):
+    return (job["action"] in ("repair", "provision") and job["packet"].get("failed_check")
+            and _matches(receipt, {"status": "refused", "native_id": "local-denial/" + job["id"],
+                                   "evidence": "supervisor/withheld-before-dispatch/" + job["id"]}))
+
+
 class BeforeDispatchDenied(Exception):
     """The trusted supervisor denied a reservation before invoking any worker."""
 
@@ -167,9 +173,9 @@ class _Cycle:
         self.jobs[job["id"]] = (job, None)
         return True
 
-    def _observe(self, job, receipt):
+    def _observe(self, job, receipt, *, local=False):
         action, packet = job["action"], job["packet"]
-        if not isinstance(receipt, dict):
+        if not isinstance(receipt, dict) or (not local and _denied(job, receipt)):
             return False
         if receipt.get("status") == "pass":
             if action == "stage" and not _matches(receipt, {"verified": True, "protected": True,
@@ -225,7 +231,7 @@ class _Cycle:
             if job["action"] == "repair":
                 binding = job["packet"]["binding"]
                 receipt.update(session=binding["session"], lease=binding["lease"])
-            if not self._observe(job, receipt):
+            if not self._observe(job, receipt, local=True):
                 raise RuntimeError("unrecorded supervisor refusal")
             self._hold({"id": job["outcome"]}, "check changed after reservation")
             return
@@ -274,7 +280,7 @@ class _Cycle:
             if action == "provision" and not _terminal(receipt):
                 unresolved += 1
             binding = job["packet"].get("binding") or (receipt or {}).get("binding")
-            if binding:
+            if binding and not _denied(job, receipt):
                 leases.add(binding["lease"])
                 if action == "retire" and receipt and receipt["status"] == "pass":
                     retired.add(binding["lease"])
@@ -485,7 +491,7 @@ class _Cycle:
             self._effect(job, lambda reserved: self.worker.send(reserved, reserved["packet"]),
                          preflight=preflight)
         observed = self.jobs.get(job["id"], (None, None))[1] or {}
-        if changed or observed.get("native_id") == "local-denial/" + job["id"]:
+        if changed or _denied(job, observed):
             # A provisioned worker whose input changed has no work receipt.
             # Retire that exact unused lease without dispatching a replacement.
             if provision is not None:
@@ -587,14 +593,16 @@ class _Cycle:
                     # The original grant owns its cleanup authority.
                     continue
                 original = {**item, "revision": packet["input_revision"], "criterion": job["criterion"]}
-                if (action == "repair" and packet.get("failed_check")
-                        and receipt["native_id"] == "local-denial/" + job["id"]):
-                    # The adapter knows only the provision. Reuse its retirement
-                    # identity even after restart between denial and cleanup.
+                if _denied(job, receipt):
+                    # A discovered worker never received work and owns no
+                    # provision here. Only release a lease we actually acquired.
                     binding = packet["binding"]
-                    provision, = [prior for prior, result in records
+                    provisions = [prior for prior, result in records
                                   if prior["action"] == "provision" and result
                                   and result.get("binding") == binding]
+                    if not provisions:
+                        continue
+                    provision, = provisions
                     job = dict(provision, worker=binding["worker"],
                                packet=dict(provision["packet"], binding=binding))
                 if self._retirement(original, job, run):

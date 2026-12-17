@@ -163,6 +163,57 @@ class Correction(unittest.TestCase):
         self.assertFalse(self.f.worker.bindings)
         self.assertFalse([j for j in self.f.ledger.pending() if j["action"] == "repair"])
 
+    def test_denied_direct_discovery_does_not_retire_unclaimed_worker(self):
+        from ai_squad.v2.delivery import _Cycle
+        worker = self.f.worker
+        discover = worker.discover
+        def existing(project, repository):
+            result = discover(project, repository)
+            if self.records("check-failure"):
+                result.append(dict(project=project, repository=repository, worker="spare",
+                                   principal="spare", session="direct", lease="unused",
+                                   verified=True, capabilities=["repair"]))
+            return result
+        with patch.object(worker, "discover", existing):
+            self.test_failure_cleared_at_reservation()
+        self.assertEqual(self.records("repair")[-1]["worker"], "spare")
+        cycle = _Cycle(self.f.config, self.f.ledger, self.f.tracker, worker, self.f.checks, 1, {})
+        self.assertEqual(cycle._active_leases(), 0)
+
+    def test_recover_denial_before_cleanup(self):
+        from ai_squad.v2.delivery import _Cycle
+        reserve = self.f.ledger.reserve
+        def after(job):
+            result = reserve(job)
+            if job["action"] == "repair" and job["packet"].get("failed_check"):
+                self.gate.failures.clear()
+            return result
+        original = _Cycle._retirement
+        def interrupt(cycle, item, job, run):
+            if job["action"] == "provision" and job["packet"].get("failed_check"):
+                raise KeyboardInterrupt()
+            return original(cycle, item, job, run)
+        with patch.object(self.f.ledger, "reserve", after), patch.object(_Cycle, "_retirement", interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.scan()
+        self.assertTrue(self.f.worker.bindings)
+        self.scan()
+        self.assertFalse(self.f.worker.bindings)
+
+    def test_matching_native_id_does_not_retire_active_worker(self):
+        worker = self.f.worker
+        send = worker.send
+        def received(job, packet):
+            if job["action"] == "repair" and packet.get("failed_check"):
+                binding = packet["binding"]
+                return flow.receipt(job, "received", native_id="local-denial/" + job["id"],
+                                    lease=binding["lease"], session=binding["session"])
+            return send(job, packet)
+        with patch.object(worker, "send", received):
+            self.scan()
+        self.assertTrue(self.f.worker.bindings)
+        self.assertEqual(len([j for j in self.f.ledger.pending() if j["action"] == "repair"]), 1)
+
     def test_rejected_provision_releases_capacity(self):
         reserve = self.f.ledger.reserve
         def after(job):
