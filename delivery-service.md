@@ -191,7 +191,9 @@ With fresh authority the same command accepts `once` for one writable cycle or
 `serve` for 30-second polling. Both acquire the same `supervisor.lock` and
 per-project `writer.lock` as the previous process. Reservation and readback
 survive restarts. Before a writable scan the supervisor inspects pending Jira
-operations. A split OAuth edit can continue only after the exact native
+operations. A native transition can carry a comment only when its screen advertises
+comment addition. Otherwise the writer verifies the transition independently
+before posting the comment. A split edit can continue only after the exact native
 changelog and durable phase receipt agree, the parent reservation is still
 pending and the exclusive grant is reverified. Each missing transition or
 comment needs its own reservation. An attempted effect stays readback-only.
@@ -248,8 +250,15 @@ It grants no authority and supplies no proof of deployment.
   independent reviewer in github.reviewers), `key` (absolute private JSON
   file with numeric app and PEM string pem), and `identity` (app, installation,
   owner numeric IDs and slug). Verify the App account and its authorized
-  repository selection before handover. Use only metadata read and pull request
-  write. A scoped installation token submits the independent verdict. No
+  repository selection before handover. Default permissions are metadata read
+  and pull request write. A recorded approval may still leave the repository
+  requiring a review from an identity with write access. Only after explicit
+  authorization, set the optional boolean `require_repository_write` on
+  `review_app` and grant that App Contents write as well. This requires
+  separate publisher and reviewer Apps. The reviewer token can modify
+  repository contents. It is restricted to one repository and the supervisor
+  uses it only to submit the exact approval. Keep branch protections and verify
+  the repository's actual review decision. Never retry an uncertain review. No
   worker receives a token. Keep the trusted supervisor, signing key, publisher
   and scanner inaccessible to native commands. The App signs a verified
   verdict and cannot supply a missing review or establish worker independence.

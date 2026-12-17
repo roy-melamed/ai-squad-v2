@@ -50,7 +50,9 @@ the allowed tracked text files. Mode changes, additions, deletions, symlinks,
 non-UTF-8 source and out-of-scope paths are rejected.
 
 GitHub Git Data requests create content-addressed objects. The adapter
-requires the exact tree and commit SHA responses and reads the remote commit
+passes the validated commit message verbatim, including its final newline,
+to the scanner and GitHub. Scanners must hash that message as received.
+The adapter requires exact tree and commit SHA responses and reads the remote commit
 before attempting a create-only branch request. It then creates one PR
 against protected `stage` in the same repository. No ref update, force
 operation or branch deletion is available. If GitHub serializes a commit

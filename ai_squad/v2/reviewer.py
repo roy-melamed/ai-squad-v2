@@ -58,13 +58,18 @@ def identify(path, request=_token_request, *, publisher=False):
 
 
 def app_token(policy, github, actor, *, publisher=False, request=_token_request):
-    app, jwt = identify(policy["key"], request, publisher=publisher)
+    # The GitHub repository permission is distinct from permission to
+    # create a review. Never infer consent from the installation itself.
+    counted = policy.get("require_repository_write", False)
+    _require(type(counted) is bool and not (publisher and counted))
+    write = publisher or counted
+    app, jwt = identify(policy["key"], request, publisher=write)
     _require(app == policy["identity"])
     login = app["slug"] + "[bot]"
     bot = github.get("/users/" + app["slug"] + "%5Bbot%5D")
     _require(bot["login"] == login and bot["type"] == "Bot" and _id(bot["id"]) == actor)
     permissions = {"pull_requests": "write"}
-    if publisher:
+    if write:
         permissions["contents"] = "write"
     grant = request("POST", f'/app/installations/{app["installation"]}/access_tokens', jwt,
                     {"repository_ids": [github.policy["repository_id"]], "permissions": permissions}, success=201)
@@ -85,7 +90,8 @@ class ReviewSubmission:
         self.adoptions = adoptions or {}
         self.github, self.engine, self.policy = github, engine, policy
         self.permitted, self.credential, self.request = permitted, credential, request
-        _require(set(policy) == {"key", "identity", "principal", "author"}
+        _require(set(policy) - {"require_repository_write"} == {"key", "identity", "principal", "author"}
+                 and type(policy.get("require_repository_write", False)) is bool
                  and _id(policy["author"]) != github.policy["reviewers"][policy["principal"]]
                  and github.policy["branch"] == "stage" and not github.policy.get("comment_reviewers")
                  and all(github.policy[k] == engine[k] for k in ("project", "repository", "generation")))

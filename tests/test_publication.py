@@ -179,6 +179,16 @@ print(json.dumps(dict(approved=True, digest=hashlib.sha256(raw).hexdigest())))
         self.remote.events.append("current")
         return True
 
+    def test_api_message_reconstructs_exact_local_commit(self):
+        raw = subprocess.check_output(["/usr/bin/git", "cat-file", "commit", self.head], cwd=self.checkout)
+        headers, message = raw.split(b"\n\n", 1)
+        self.publisher().submit(self.job, self.current)
+        sent = self.remote.commit["message"].encode()
+        self.assertEqual(sent, message)
+        self.assertTrue(sent.endswith(b"\n"))
+        self.assertEqual(_hash("commit", headers + b"\n\n" + sent), self.head)
+        self.assertNotEqual(_hash("commit", headers + b"\n\n" + sent.rstrip(b"\n")), self.head)
+
     def test_exact_new_branch_pr_and_readback(self):
         publisher = self.publisher()
         self.assertTrue(publisher.ready(self.job))

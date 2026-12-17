@@ -171,6 +171,9 @@ class Publisher:
                              + rb"\ncommitter " + re.escape(ident) + rb"\2 \+0000\n\n"
                              + message.encode() + rb"\n", raw)
         _require(match is not None)
+        # Git Data hashes the message verbatim. Preserve the final newline
+        # from the validated local object in both the scan and the request.
+        message = raw.split(b"\n\n", 1)[1].decode("ascii")
         timestamp = datetime.fromtimestamp(int(match[2]), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         author = dict(name="Local repair worker", email=email, date=timestamp)
         base_tree = _sha(_git(root, "rev-parse", base + "^{tree}"))

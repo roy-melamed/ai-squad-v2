@@ -145,6 +145,9 @@ def _verification(state, binding):
         github = GitHubIntegration(binding["github"])
         publish = Publisher(github, engine, binding["publication"], None)
         review = ReviewSubmission(github, engine, binding["review_app"], None)
+        if review.policy.get("require_repository_write"):
+            require("app_identity" in publish.policy and "app_identity" in binding["stage"],
+                    "write-capable review requires separate publisher and reviewer Apps")
         if "app_identity" in publish.policy or "app_identity" in binding["stage"]:
             require(binding["stage"]["app_identity"] == publish.policy["app_identity"]
                     and publish.policy["app_identity"]["app"] != review.policy["identity"]["app"]
