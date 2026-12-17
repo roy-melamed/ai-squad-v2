@@ -154,7 +154,9 @@ class FrozenRetest(unittest.TestCase):
         gates = stage.Gates()
         gates.setUp()
         self.addCleanup(gates.doCleanups)
-        binding = dict(engine=self.f.config, github=gates.f.policy, stage=gates.policy, worker={})
+        binding = dict(engine=self.f.config, github=gates.f.policy, stage=gates.policy, worker={}, publication={},
+                       holds=[], jira={"routes": {"issue": {"authorized": True}}},
+                       acceptance=dict(directory=str(self.f.root), requirements={"issue": ["integration"]}))
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         preview = _Preview(binding, 1, self.f.ledger.rows(), db)

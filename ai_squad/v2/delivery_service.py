@@ -126,7 +126,84 @@ def _verify(state, binding):
     return _verification(state, binding)[0]
 
 
+def _coverage_policy(binding):
+    """The reviewed adapter owns the proof directory. Workers have no write access."""
+    policy = binding.get("acceptance")
+    if "stage" not in binding and policy is None:
+        return None
+    require(isinstance(policy, dict) and set(policy) == {"directory", "requirements"}
+            and isinstance(policy["directory"], str) and Path(policy["directory"]).is_absolute(),
+            "missing acceptance evidence directory")
+    rules = policy["requirements"]
+    routes = binding["jira"]["routes"]
+    expected = {key for key, route in routes.items()
+                if route["authorized"] and key not in binding["holds"]
+                and key not in binding["engine"].get("diagnostics", [])}
+    require(isinstance(rules, dict) and set(rules) == expected and all(
+        isinstance(names, list) and 0 < len(names) <= 12
+        and all(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,62}", name)
+                and name == name.strip() for name in names)
+        and len(set(names)) == len(names) for names in rules.values()),
+        "incomplete acceptance evidence requirements")
+    return policy
+
+
+def _coverage_reader(binding):
+    policy = _coverage_policy(binding)
+    if policy is None:
+        return None
+    root = Path(policy["directory"])
+
+    def version(path):
+        info = path.lstat()
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    def verify(job, receipt, *, final_fence=None):
+        names = policy["requirements"][job["outcome"]]
+        # Bind the full native receipt, frozen proof, approved specification and
+        # ordered checklist. No identifier supplied by a worker becomes a path.
+        scope = digest([binding["engine"]["approval"], names, job, receipt])
+        try:
+            _private(root, stat.S_ISDIR)
+            path = root / (scope + ".json")
+            observed = {root: version(root), path: version(path)}
+            record = private(path)
+            require(isinstance(record, dict) and set(record) == {"scope", "checks"}
+                    and record["scope"] == scope and isinstance(record["checks"], dict)
+                    and set(record["checks"]) <= set(names), "invalid evidence record")
+            missing = []
+            for name in names:
+                entry = record["checks"].get(name)
+                if (not isinstance(entry, dict) or set(entry) != {"status", "artifact"}
+                        or entry["status"] != "pass" or not isinstance(entry["artifact"], str)
+                        or not re.fullmatch(_SHA, entry["artifact"])):
+                    missing.append(name)
+                    continue
+                artifact = root / entry["artifact"]
+                _private(artifact, stat.S_ISREG)
+                if artifact not in observed:
+                    observed[artifact] = version(artifact)
+                    require(0 < observed[artifact][2] <= 16 * 1024 * 1024
+                            and service.file_hash(artifact) == entry["artifact"], "invalid artifact")
+            # Cooperating writers hold the project lock. Also detect changes
+            # across the artifact reads during a lock-free shadow comparison.
+            token = digest(record)
+            require(digest(private(path)) == token, "evidence changed during verification")
+            # Finish expensive reads before the grant check. Only a bounded
+            # metadata check remains under the exclusive project writer lock.
+            if final_fence is not None and not final_fence():
+                return None, names
+            require(all(version(p) == stamp for p, stamp in observed.items()),
+                    "evidence changed during grant verification")
+            return (None if missing else token), missing
+        except (OSError, ValueError, RecursionError, TypeError):
+            return None, names
+
+    return verify
+
+
 def _verification(state, binding):
+    _coverage_policy(binding)
     engine, jira = binding["engine"], binding["jira"]
     project = state.name
     require(all(adapter[key] == engine[key]
@@ -319,8 +396,7 @@ class _Preview(delivery._Cycle):
         if "adoptions" in binding:
             checks = SimpleNamespace(existing=ExistingChanges(GitHubIntegration(binding["github"]),
                                                              binding["adoptions"]))
-        if rows and any(binding["engine"].get(key) for key in (
-                "repair_failed_checks", "review_supplements", "frozen_retests")):
+        if rows and "stage" in binding:
             from .stage import ProtectedStage
             github = GitHubIntegration(binding["github"])
             stage = ProtectedStage(github, binding["engine"], binding["stage"], lambda _: False,
@@ -328,11 +404,15 @@ class _Preview(delivery._Cycle):
             checks = checks or SimpleNamespace()
             # Reconstruct only settled publication and review history. The
             # comparison must never request a write token or submit a review.
-            checks.publish = checks.attest = self
+            if "publication" in binding:
+                checks.publish = checks.attest = self
             checks.stage = SimpleNamespace(supplement=stage.supplement, supplement_current=stage.supplement_current,
                                            failed_checks=stage.failed_checks, readback=self.readback,
                                            ready=stage.ready)
             checks.integration = github.integration
+        if "stage" in binding or "acceptance" in binding:
+            checks = checks or SimpleNamespace()
+            checks.test_coverage = _coverage_reader(binding)
         super().__init__(binding["engine"], self, self, self, checks, observed_at, report)
 
     def _external(self, item, action, run):
@@ -384,10 +464,8 @@ class _Preview(delivery._Cycle):
             if preflight is not None:
                 phase = job["packet"]["phase"]
                 checks = self.config.get("repair_failed_checks")
-                supplement = self.config.get("review_supplements", {}).get(job["outcome"])
-                retest = job["packet"].get("retest")
                 allowed = (phase == "review" or (phase == "repair" and checks)
-                           or (phase == "test" and (checks or supplement or retest)))
+                           or (phase == "test" and getattr(self.checks, "stage", None) is not None))
                 require(job["action"] == "provision" and allowed and preflight(),
                         "cannot preview an unverified candidate")
             self._intent(job, "reserve")
@@ -423,6 +501,21 @@ def propose(state, binding, observed_at):
         require(not _live(folder) and all(
             job["packet"]["generation"] == binding["engine"]["generation"] for job, _ in rows
         ), "active or foreign generation requires reconciliation")
+    def evidence_snapshot():
+        # An unresolved tracker write can short-circuit evaluation before a
+        # question is reconstructed. Compare the underlying observations too.
+        read = _coverage_reader(binding)
+        if read is None:
+            return {}
+        proofs = {key: [] for key in binding["acceptance"]["requirements"]}
+        for work, result in rows:
+            key = work["outcome"]
+            if (key in proofs and work["action"] in ("test", "assess")
+                    and result and result["status"] == "pass"):
+                proofs[key].append((work["id"], read(work, result)))
+        return proofs
+
+    evidence = evidence_snapshot()
     tracker = DeliveryJira(binding["jira"], predecessors=bridges)
     page = tracker.read()
     engine = binding["engine"]
@@ -448,9 +541,15 @@ def propose(state, binding, observed_at):
         view = preview.report["outcomes"][key]
         item["decision"] = dict(state=view["state"], owner=view["owner"], candidate=view["candidate"],
                                 next_action=view["next_action"], operations=preview.operations.get(key, []))
+        if "acceptance" in binding:
+            # Reservations are intentionally outside the comparison export.
+            # Bind the proof and question even when the next operation is unchanged.
+            names = binding["acceptance"]["requirements"].get(key)
+            item["decision"]["coverage"] = digest([names, evidence.get(key), view["last_result"], view["question"]])
     require((blocked, bridges) == _verification(state, binding), "intake evidence changed during comparison")
     require(rows == (_rows(folder, state.name) if os.path.lexists(folder) else []),
             "delivery journal changed during comparison")
+    require(evidence == evidence_snapshot(), "acceptance evidence changed during comparison")
     return dict(project=state.name, repository=engine["repository"], generation=engine["generation"],
                 checkpoint=binding["checkpoint"], predecessor=binding["predecessor"],
                 observed_at=observed_at, watermark=page["watermark"], items=items,
@@ -513,6 +612,7 @@ def _grant(state, binding, registry, document):
 class _Checks:
     def __init__(self, binding, ledger, fence):
         self.github = GitHubIntegration(binding["github"])
+        self.test_coverage = _coverage_reader(binding)
         self.adoptions = binding.get("adoptions", {})
         self.existing = ExistingChanges(self.github, self.adoptions)
         self.diagnostics = {}
@@ -573,7 +673,7 @@ class _Checks:
                 and marker["revision"] == proof["head"] == action["revision"]
                 and proof["base"] == job["revision"] and self.stage.failed_checks(action) == proof)
 
-    def proof_current(self, job):
+    def proof_current(self, job, *, final_fence=lambda: True):
         """Reconstruct from durable receipts, even during split write recovery."""
         packet = job["packet"]
         item = dict(id=job["outcome"], criterion=job["criterion"], revision=packet["input_revision"])
@@ -584,22 +684,30 @@ class _Checks:
         if job["action"] == "project":
             view = packet["intent"]["projection"]
             if view["state"] not in ("acceptance", "accepted"):
-                return True
+                return final_fence()
+
+            def matches_result(work, result, *, final=False):
+                covered, _ = delivery._covered_result(
+                    self, work, result, final_fence=final_fence if final else None,
+                )
+                return covered is not None and covered == view["last_result"]
+
             if view["candidate"] == item["revision"]:
                 # An unchanged baseline needs the original assessment, no merge.
-                assessments = [j for j, r in rows if j["action"] == "assess"
-                               and j["revision"] == item["revision"] and r["evidence"] == view["last_result"]]
+                assessments = [(j, r) for j, r in rows if j["action"] == "assess"
+                               and j["revision"] == item["revision"] and matches_result(j, r)]
                 return (item["id"] not in self.binding["engine"].get("diagnostics", [])
                         and len(assessments) == 1
                         and not any(j["action"] in ("repair", "review", "test") for j, _ in rows)
-                        and any(j["action"] == "retire" and j["packet"]["work"] == assessments[0]["id"]
-                                and j["packet"]["binding"] == assessments[0]["packet"]["binding"]
-                                for j, _ in rows))
-            tests = [j for j, r in rows if j["action"] == "test" and j["revision"] == view["candidate"]
-                     and r["evidence"] == view["last_result"]]
+                        and any(j["action"] == "retire" and j["packet"]["work"] == assessments[0][0]["id"]
+                                and j["packet"]["binding"] == assessments[0][0]["packet"]["binding"]
+                                for j, _ in rows)
+                        and matches_result(*assessments[0], final=True))
+            tests = [(j, r) for j, r in rows if j["action"] == "test"
+                     and j["revision"] == view["candidate"] and matches_result(j, r)]
             if len(tests) != 1:
                 return False
-            packet = tests[0]["packet"]
+            packet = tests[0][0]["packet"]
         # A retest is a new reservation for a specific prior test failure.
         # Check the durable original again at dispatch and acceptance.
         if "retest" in packet:
@@ -624,7 +732,11 @@ class _Checks:
                 return False
             review = dict(review, attested=True, evidence=approvals[0]["evidence"])
         current = self.integration(self.binding["engine"], item, proof["revision"], review)
-        return digest(current) == digest(proof)
+        # The remote read can outlive an evidence withdrawal. Revalidate just
+        # before authorizing a projection, including a recovered split write.
+        return digest(current) == digest(proof) and (
+            job["action"] != "project" or matches_result(*tests[0], final=True)
+        )
 
 
 class _Workers(EphemeralWorker):
@@ -686,7 +798,7 @@ def _scan(registry, document, project, slots):
                 return False
             if job["action"] == "project":
                 # Split writes change the issue. Jira verifies their native history.
-                return checks.proof_current(job) and fence() == grant
+                return checks.proof_current(job, final_fence=lambda: fence() == grant)
             if (job["action"] in ("provision", "test") and job["packet"]["phase"] == "test"
                     and not checks.proof_current(job)):
                 return False

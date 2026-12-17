@@ -64,3 +64,12 @@ When the test environment fails, reproduce it under the service identity.
 Preserve the failed receipt and verify the correction independently. Use
 only a separately authorized [frozen retest](../../DELIVERY.md#retest-after-a-test-environment-failure)
 for an unchanged build and an isolated, side-effect-free test.
+
+### Validate outcome coverage
+
+Before protected delivery, freeze the required observations and identify
+the trusted adapter that will attest to them. Keep simulations and external
+results distinct. During migration compare retained evidence against the
+same checklist. Investigate missing observations even when a runner exits
+successfully. Never repeat a one-time effect just to populate a record.
+See [acceptance coverage](../../delivery-service.md#require-evidence-for-each-acceptance-criterion).
