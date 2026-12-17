@@ -57,9 +57,12 @@ class DeliveryLedger(Ledger):
 def _config(config, ledger):
     fields = ("project", "repository", "approval", "generation", "human", "coordinator")
     limits = ("max_repairs", "capacity", "next_check_seconds", "investigation_seconds")
+    diagnostics = config.get("diagnostics", [])
     if (not all(_text(config.get(key)) for key in fields)
             or not all(_integer(config.get(key)) for key in limits)
             or type(config.get("require_manifest", False)) is not bool
+            or not isinstance(diagnostics, list) or not all(_text(key) for key in diagnostics)
+            or len(set(diagnostics)) != len(diagnostics)
             or config["project"] != ledger.project):
         raise ValueError("invalid delivery project, authorization or limits")
 
@@ -578,6 +581,10 @@ class _Cycle:
                 return view("held" if retire == "held" else "open", retire, candidate=candidate, last=last)
             if receipt["status"] == "refused":
                 return view("held", "worker refusal", candidate=candidate, last=last)
+            if phase == "assess" and item["id"] in self.config.get("diagnostics", []):
+                reason = f'diagnostic {receipt["status"]}: technical follow-up'
+                return {**view("investigation", reason, candidate=candidate, last=last),
+                        **self._investigation(item, job, reason)}
             references = [*references, last]
             principal = job["packet"]["binding"]["principal"]
             if phase != "assess":

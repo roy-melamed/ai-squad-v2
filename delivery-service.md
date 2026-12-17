@@ -56,6 +56,41 @@ is covered by the signed marker and split-operation reservation evidence.
 Changing it requires a reconciled binding and fresh authorization. Existing
 bindings without the map retain their active status and marker format.
 
+### Optional automatic intake after assessment
+
+Set the project binding's `intake` object by immutable Jira key. Each entry
+contains the absolute `path` and exact-byte `sha256` of an owner-only plan.
+The activation grant binds the whole project configuration, including these
+pins. The plan binds the project, repository, PRD approval, generation,
+immutable issue, original saved assessment route, both exact terminal receipt
+digests, and the new candidate, criterion and expected behavior.
+
+Intake requires a settled assessment and its verified reporting receipt.
+The assessment's old revision is its observation digest. New work uses
+the planned candidate. The plan must verify a changed pin at the original
+content path, a distinct source commit, or a distinct criterion whose expected
+behavior is one complete sentence from the exact approved PRD. The recorded
+legacy instruction stays bound to the prior route and receipt. The prior
+disposition must be `awaiting new evidence` or `already reserved`. Jira text, comment timing, and a generation or name change
+supply no material evidence. The supervisor verifies the pins at comparison,
+admission and effect checks. Unavailable evidence holds the route and its
+dependencies. Existing holds, questions, receipt fences, and activation
+requirements continue to apply.
+
+The shadow report retains differences from the predecessor for independent
+review. Review the new operation and its authority before accepting a
+comparison. Leave intake unset for the legacy policy.
+
+### Optional diagnostic outcomes
+
+Pin `engine.diagnostics` to a list of enrolled Jira outcome keys when those
+assignments are offline subchecks. A verified pass or fail, after the assessment
+retires, records the actual evidence in a coordinator-owned technical
+investigation with a fixed deadline and next check time. A diagnostic result
+does not open product acceptance or authorize repair, review or test. A full
+outcome retains its normal evidence and repair path. Repeated scans preserve
+the investigation and its original times.
+
 ## Comparison and operation
 
 Run `python3 -B -m ai_squad.v2.delivery_service shadow /absolute/registry.json`

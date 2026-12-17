@@ -129,6 +129,216 @@ for line in sys.stdin:
         verifier.start()
         self.addCleanup(verifier.stop)
 
+    def enrolled_intake(self, *, material="content", blocked=False):
+        engine, route = self.binding["engine"], self.binding["jira"]["routes"]["ABC-1"]
+        sentence = "Verify the exact tested revision before presenting evidence."
+        if material == "criterion":
+            prd = Path(self.binding["prd"]["path"])
+            prd.write_text("# Fixture approval\n\n- " + sentence + " Preserve open holds.\n")
+            engine["approval"] = service.file_hash(prd)
+            self.binding["prd"]["sha256"] = engine["approval"]
+            write(prd.with_name("PRD.approval.json"), self.binding["prd"])
+            self.grant["approval"] = engine["approval"]
+            route["expected"] = sentence
+            self.binding["watermark"] = DeliveryJira(self.binding["jira"]).read()["watermark"]
+        artifact = self.root / "material"
+        artifact.write_bytes(b"genuinely changed expected input")
+        prior = dict(id=route["id"], worker="worker", criterion="earlier",
+                     approval=self.binding["prd"], instruction="offline check",
+                     pins={str(artifact): "8" * 64}, blocked=blocked)
+        ident = service.digest(["ABC", route["id"], "old-trigger", "assess"])
+        job = dict(project="ABC", outcome="ABC-1", action="assess", worker="worker",
+                   criterion="earlier", revision="9" * 64, id=ident,
+                   packet=dict(issue=route["id"], operation="assess", trigger="old-trigger",
+                               instruction=prior["instruction"], binding=service.digest(prior)))
+        receipt = dict(job, status="pass", native_id="old-turn", evidence="fixture evidence")
+        text = (f"Evidence check · earlier — confirmed. Existing restrictions remain in effect. "
+                f"Evidence {service.digest(receipt)[:20]} · {ident[:20]}")
+        comment = dict(job, id=service.digest(["ABC", ident, "comment"]), action="comment",
+                       packet=dict(text=text, source=ident, issue=route["id"]))
+        report = dict(comment, status="pass", native_id="old-comment", evidence="fixture comment")
+        for operation, result in ((job, receipt), (comment, report)):
+            self.assertTrue(self.previous.reserve(operation))
+            self.assertTrue(self.previous.observe(operation, result))
+        write(self.state / "last.json", {"ABC-1": "awaiting new evidence"})
+        plan = self.root / "plan.json"
+        data = {field: engine[field] for field in ("project", "repository", "approval", "generation")}
+        data.update(key="ABC-1", issue=route["id"], prior_route=prior, assessment=ident,
+                    assessment_receipt=service.digest(receipt), report_receipt=service.digest(report),
+                    material=dict(kind="content", path=str(artifact), sha256=service.file_hash(artifact)),
+                    **{key: route[key] for key in ("criterion", "expected", "revision")})
+        if material == "criterion":
+            data["material"] = dict(kind="criterion", sentence=sentence)
+        write(plan, data)
+        self.binding["intake"] = {"ABC-1": dict(path=str(plan), sha256=service.file_hash(plan))}
+        self.binding["predecessor"] = service.digest(self.previous.rows())
+        self.binding["comparison"]["predecessor"] = self.binding["predecessor"]
+        self.grant.update(binding=service.digest(self.binding), predecessor=self.binding["predecessor"])
+        write(self.registry, self.document)
+        return artifact, plan, data, job
+
+    def test_intake_settled_assessment_starts_one_distinct_assignment(self):
+        _, _, _, prior = self.enrolled_intake()
+        self.binding["comparison"]["items"]["ABC-1"]["decision"]["operations"] = []
+        self.grant["binding"] = service.digest(self.binding)
+        write(self.registry, self.document)
+        shadow = self.run_mode("shadow", expected=1)["ABC"]
+        self.assertIn("decision", shadow["differences"]["ABC-1"])
+        self.assertFalse(self.jira.posts)
+        self.prepare()
+        self.run_mode()
+        self.run_mode()
+        rows = runner._rows(self.folder, "ABC")
+        [assignment] = [job for job, _ in rows if job["action"] == "assess"]
+        self.assertNotEqual(assignment["id"], prior["id"])
+        self.assertEqual(assignment["revision"], git_fixture.BASE)
+        self.run_mode()
+        self.assertEqual([job for job, _ in runner._rows(self.folder, "ABC")
+                          if job["action"] == "assess"], [assignment])
+
+    def test_intake_invalid_evidence_holds_route_and_dependent_only(self):
+        artifact, plan, original, _ = self.enrolled_intake()
+        route = self.binding["jira"]["routes"]["ABC-1"]
+        self.binding["jira"]["routes"].update(
+            {"ABC-2": {**route, "id": "102", "dependencies": {"ABC-1": []}},
+             "ABC-3": {**route, "id": "103"}},
+        )
+        previous = self.previous.rows()
+        for field, invalid in (("issue", "999"), ("assessment_receipt", "0" * 64),
+                               ("report_receipt", "0" * 64), ("expected", "renamed")):
+            write(plan, {**original, field: invalid})
+            self.binding["intake"]["ABC-1"]["sha256"] = service.file_hash(plan)
+            self.assertEqual(runner._intake_holds(self.state, self.binding, previous),
+                             {"ABC-1", "ABC-2"})
+        write(plan, original)
+        self.binding["intake"]["ABC-1"]["sha256"] = service.file_hash(plan)
+        self.assertEqual(runner._intake_holds(self.state, self.binding, previous), set())
+        artifact.write_bytes(b"changed after preparation")
+        self.assertEqual(runner._intake_holds(self.state, self.binding, previous),
+                         {"ABC-1", "ABC-2"})
+
+    def test_intake_changed_bytes_at_admission_send_nothing(self):
+        artifact, _, _, _ = self.enrolled_intake()
+        self.prepare()
+        artifact.write_bytes(b"drift after the pinned comparison")
+        report = self.run_mode()["reports"]["ABC"]
+        self.assertEqual(report["states"]["ABC-1"], "held")
+        self.assertFalse(report["sent"])
+        self.assertFalse(self.jira.posts)
+        self.assertFalse(any(job["action"] in ("provision", "assess", "project")
+                             for job, _ in runner._rows(self.folder, "ABC")))
+
+    def test_intake_criterion_from_prd_accepts_original_operator_instruction(self):
+        _, plan, original, legacy = self.enrolled_intake(material="criterion")
+        self.assertNotIn("expected", original["prior_route"])
+        self.assertNotIn(legacy["packet"]["instruction"], Path(self.binding["prd"]["path"]).read_text())
+        previous = self.previous.rows()
+        self.assertEqual(runner._intake_holds(self.state, self.binding, previous), set())
+        self.prepare()
+        self.run_mode()
+        self.run_mode()
+        [assignment] = [job for job, _ in runner._rows(self.folder, "ABC") if job["action"] == "assess"]
+        self.assertEqual(assignment["packet"]["expected"], original["expected"])
+        self.assertNotEqual(assignment["id"], legacy["id"])
+        self.assertEqual(service.file_hash(plan), self.binding["intake"]["ABC-1"]["sha256"])
+
+    def test_intake_criterion_rechecked_after_reservation_at_effect_boundary(self):
+        self.enrolled_intake(material="criterion")
+        self.prepare()
+        original = runner._Workers.provision
+
+        def revoked(worker, job):
+            (self.state / "last.json").unlink()
+            return original(worker, job)
+
+        with patch.object(runner._Workers, "provision", revoked):
+            self.run_mode(expected=1)
+        self.assertEqual(runner._live(self.folder), 0)
+        self.assertFalse(self.jira.posts)
+        rows = runner._rows(self.folder, "ABC")
+        self.assertEqual([(job["action"], receipt) for job, receipt in rows
+                          if job["action"] == "provision"], [("provision", None)])
+
+    def test_intake_criterion_rejects_renames_partial_and_prd_drift(self):
+        _, plan, original, _ = self.enrolled_intake(material="criterion")
+        previous = self.previous.rows()
+        route = self.binding["jira"]["routes"]["ABC-1"]
+        for criterion, expected, sentence in (
+            ("Earlier", original["expected"], original["expected"]),
+            ("earlier", original["expected"], original["expected"]),
+            (" test ", original["expected"], original["expected"]),
+            ("", original["expected"], original["expected"]),
+            ("test", "exact tested revision before presenting evidence.",
+             "exact tested revision before presenting evidence."),
+            ("test", "Preserve open holds.", original["expected"]),
+            ("test", original["expected"] + " Preserve open holds.",
+             original["expected"] + " Preserve open holds."),
+        ):
+            with self.subTest(criterion=criterion, expected=expected):
+                route.update(criterion=criterion, expected=expected)
+                write(plan, {**original, "criterion": criterion, "expected": expected,
+                             "material": {"kind": "criterion", "sentence": sentence}})
+                self.binding["intake"]["ABC-1"]["sha256"] = service.file_hash(plan)
+                self.assertEqual(runner._intake_holds(self.state, self.binding, previous), {"ABC-1"})
+        route.update(criterion=original["criterion"], expected=original["expected"])
+        write(plan, original)
+        self.binding["intake"]["ABC-1"]["sha256"] = service.file_hash(plan)
+        route["blocked"] = True
+        self.assertEqual(runner._intake_holds(self.state, self.binding, previous), {"ABC-1"})
+        route.pop("blocked")
+        original_approval = self.binding["prd"]
+        self.binding["prd"] = {**original_approval, "sha256": "4" * 64}
+        self.assertEqual(runner._intake_holds(self.state, self.binding, previous), {"ABC-1"})
+        self.binding["prd"] = original_approval
+        Path(original_approval["path"]).write_text("Changed PRD")
+        self.assertEqual(runner._intake_holds(self.state, self.binding, previous), {"ABC-1"})
+
+    def test_intake_criterion_preserves_blocked_predecessor(self):
+        self.enrolled_intake(material="criterion", blocked=True)
+        self.assertEqual(runner._intake_holds(self.state, self.binding, self.previous.rows()), {"ABC-1"})
+
+    def check_diagnostic_follow_up(self, status):
+        self.enrolled_intake(material="criterion")
+        self.binding["engine"]["diagnostics"] = ["ABC-1"]
+        if status == "pass":
+            profiles = self.binding["worker"]["profiles"]
+            executable = Path(profiles[0]["executable"])
+            executable.write_text(executable.read_text().replace(
+                "result.update(status='fail')", "result.update(status='pass')",
+            ))
+            for profile in profiles:
+                profile["sha256"] = service.file_hash(executable)
+        self.grant["binding"] = service.digest(self.binding)
+        write(self.registry, self.document)
+        self.prepare()
+        for _ in range(6):
+            result = self.run_mode()["reports"]["ABC"]
+            if result["states"]["ABC-1"] == "investigation":
+                break
+        self.assertEqual(result["states"]["ABC-1"], "investigation")
+        rows = runner._rows(self.folder, "ABC")
+        self.assertEqual([job["action"] for job, _ in rows
+                          if job["action"] in ("provision", "assess", "retire", "repair", "review", "test")],
+                         ["provision", "assess", "retire"])
+        [assessment] = [receipt for job, receipt in rows if job["action"] == "assess"]
+        self.assertEqual(assessment["status"], status)
+        projection = DeliveryJira(self.binding["jira"]).read()["outcomes"][0]["projection"]
+        self.assertEqual(projection["last_result"], assessment["evidence"])
+        self.assertEqual(projection["owner"], "coord")
+        self.assertEqual(projection["next_action"], f"diagnostic {status}: technical follow-up")
+        self.assertIsNone(projection["question"])
+        self.assertGreater(projection["deadline"], projection["next_check"])
+        writes = len(self.jira.posts)
+        self.assertEqual(self.run_mode()["reports"]["ABC"]["reservations"], 0)
+        self.assertEqual(runner._rows(self.folder, "ABC"), rows)
+        self.assertEqual(len(self.jira.posts), writes)
+
+    def test_intake_pass_diagnostic_has_no_product_acceptance(self):
+        self.check_diagnostic_follow_up("pass")
+
+    def test_intake_fail_diagnostic_has_no_repair_authority(self):
+        self.check_diagnostic_follow_up("fail")
+
     def prepare(self):
         self.folder = runner.initialize(self.state, self.binding)
         write(self.folder / "authorization.json", self.grant)

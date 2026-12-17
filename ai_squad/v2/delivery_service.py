@@ -12,7 +12,7 @@ import stat
 import sys
 import time
 
-from . import delivery, service
+from . import delivery, intake, service
 from .broker import run_cycle
 from .delivery import DeliveryLedger, scan_once
 from .delivery_jira import DeliveryJira
@@ -120,6 +120,10 @@ def _verify(state, binding):
             and engine["approval"] == binding["prd"]["sha256"]
             and engine["capacity"] == binding["worker"]["capacity"]
             and set(binding["holds"]) == set(jira["holds"]), "crossed delivery binding")
+    diagnostics = engine.get("diagnostics", [])
+    require(isinstance(diagnostics, list) and all(isinstance(key, str) and key in jira["routes"]
+                                                  for key in diagnostics),
+            "unbound diagnostic outcome")
     for key in ("prd", "handover"):
         doc = binding[key]
         service.approval(binding["gate"], doc, engine["repository"] if key == "prd" else doc["repository"])
@@ -131,15 +135,45 @@ def _verify(state, binding):
     holds.update(queue["pending_items"])
     holds.update(job["outcome"] for job, receipt in previous
                  if not receipt or receipt["status"] not in ("pass", "fail"))
-    if os.path.lexists(state / "last.json"):
-        for key, reason in private(state / "last.json").items():
-            if reason in ("held", "restricted operation", "readback only", "human decision"):
-                holds.add(key)
-            if reason in ("awaiting new evidence", "already reserved"):
-                require(key in jira["holds"] or not jira["routes"].get(key, {}).get("authorized"),
-                        "previous trigger remains unavailable")
     require(digest(previous) == binding["predecessor"] and prior == binding.get("history")
             and holds <= set(jira["holds"]), "previous delivery or hold changed")
+    return _intake_holds(state, binding, previous)
+
+
+def _intake_holds(state, binding, previous):
+    jira = binding["jira"]
+    entries = binding.get("intake")
+    reasons = private(state / "last.json") if os.path.lexists(state / "last.json") else {}
+    waiting = {key for key, reason in reasons.items()
+               if reason in ("awaiting new evidence", "already reserved")}
+    legacy_holds = {key for key, reason in reasons.items()
+                    if reason in ("held", "restricted operation", "readback only", "human decision")}
+    require(legacy_holds <= set(jira["holds"]), "previous delivery or hold changed")
+    if "intake" not in binding:
+        require(all(key in jira["holds"] or not jira["routes"].get(key, {}).get("authorized")
+                    for key in waiting), "previous trigger remains unavailable")
+        return set()
+    prior_keys = {job["outcome"] for job, _ in previous}
+    enrolled = entries.keys() if isinstance(entries, dict) else set()
+    blocked = set()
+    for key in (waiting | prior_keys | enrolled) & jira["routes"].keys():
+        try:
+            require(isinstance(entries, dict) and key in entries and key in waiting,
+                    "intake or prior disposition unavailable")
+            intake.verify(key, entries[key], binding, previous)
+        except (ValueError, OSError, KeyError, TypeError, AttributeError, RecursionError):
+            blocked.add(key)
+    while True:
+        dependent = {key for key, route in jira["routes"].items()
+                     if blocked.intersection(route["dependencies"])}
+        if dependent <= blocked:
+            return blocked
+        blocked.update(dependent)
+
+
+def _apply_intake_holds(outcomes, blocked):
+    for key in blocked & outcomes.keys():
+        outcomes[key]["held"] = True
 
 
 class _Preview(delivery._Cycle):
@@ -213,7 +247,7 @@ def _inventory(state, binding):
 def propose(state, binding, observed_at):
     """Compute initial decisions at a fixed observation time. Never export these as predecessor evidence."""
     require(type(observed_at) is int and observed_at >= 0, "invalid observation time")
-    _verify(state, binding)
+    blocked = _verify(state, binding)
     GitHubIntegration(binding["github"])
     require(all(service.file_hash(p["executable"]) == p["sha256"]
                 for p in binding["worker"]["profiles"]), "changed worker")
@@ -240,6 +274,7 @@ def propose(state, binding, observed_at):
         require(digest(other) == digest(item), "observation changed")
         items[key] = dict(observation=digest(item), status=fields["status"]["id"],
                           owner=tracker.reader._owner(fields), assignee=tracker.reader._account(fields["assignee"]))
+    _apply_intake_holds(outcomes, blocked)
     with closing(sqlite3.connect(":memory:")) as db:
         db.execute("CREATE TABLE leases(principal, live)")
         preview = _Preview(binding, observed_at, rows, db)
@@ -249,7 +284,7 @@ def propose(state, binding, observed_at):
         view = preview.report["outcomes"][key]
         item["decision"] = dict(state=view["state"], owner=view["owner"], candidate=view["candidate"],
                                 next_action=view["next_action"], operations=preview.operations.get(key, []))
-    _verify(state, binding)
+    require(blocked == _verify(state, binding), "intake evidence changed during comparison")
     require(rows == (_rows(folder, state.name) if os.path.lexists(folder) else []),
             "delivery journal changed during comparison")
     return dict(project=state.name, repository=engine["repository"], generation=engine["generation"],
@@ -367,8 +402,13 @@ def _scan(registry, document, project, slots):
             require(_grant(state, binding, registry, document) == grant, "grant changed")
             return grant
 
+        def intake_holds():
+            return (_intake_holds(state, binding, _rows(state, project))
+                    if "intake" in binding else set())
+
         def permitted(job):
-            return job in ledger.pending() and fence() == grant
+            return (job in ledger.pending() and fence() == grant
+                    and job["outcome"] not in intake_holds())
 
         def room():
             if not slots or worker.started:
@@ -408,7 +448,16 @@ def _scan(registry, document, project, slots):
                     # The original reservation remains unknown until independent readback.
                     recovery_errors += 1
         checks = _Checks(binding, ledger, fence)
-        report = scan_once(engine, ledger, tracker, worker, checks, time.time)
+        def read():
+            page = tracker.read()
+            blocked = intake_holds()
+            for item in page["outcomes"]:
+                if item["id"] in blocked:
+                    item["held"] = True
+            return page
+
+        observed = SimpleNamespace(read=read, apply=tracker.apply, readback=tracker.readback)
+        report = scan_once(engine, ledger, observed, worker, checks, time.time)
         # Only new workers consume broker slots. Never emit ticket or worker text.
         return dict(project=project, sent=worker.started, watermark=report["watermark"],
                     reservations=len(report["sent"]), reconciled=len(report["reconciled"]),

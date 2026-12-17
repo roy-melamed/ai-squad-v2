@@ -15,3 +15,11 @@ description: Select the next authorized experiment from a verified specification
 Use the same capability and receipt rules across projects and harnesses. The [delivery engine](../../DELIVERY.md), [opt-in supervisor](../../delivery-service.md) and [disposable command worker](../../command-worker.md) describe the current implementation and deployment limits.
 
 For a migration, [compare read-only](../../HANDOVER.md) and explain every difference using the actual tracker and native records. Require the owner's separate cutover decision for each named project and tested revision. The dispatcher has one writer. A completed assessment supplies evidence only. Never grant a new operation from its result, replay an uncertain delivery, or broaden an approval.
+
+
+Automatic intake after an assessment requires explicit enrollment under the
+approved project binding. Verify the original route, settled assessment and
+report receipts, and a pinned plan with material evidence for the new exact
+candidate or criterion. Preserve existing holds and decisions. Compare the
+new operation read-only and retain differences for independent review. The
+separate activation decision still applies.
