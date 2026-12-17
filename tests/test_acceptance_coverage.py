@@ -1,5 +1,7 @@
 """An execution receipt proves a run. The verifier attests to its coverage."""
 import json
+import sqlite3
+from unittest.mock import patch
 from hashlib import sha256
 import unittest
 
@@ -7,6 +9,8 @@ from ai_squad.v2 import delivery_service as service
 from ai_squad.v2.delivery import DeliveryLedger
 from ai_squad.v2.dispatch import digest
 import test_delivery as flow
+import test_check_repair as repair
+import test_stage as stage
 
 
 class Coverage(unittest.TestCase):
@@ -19,8 +23,12 @@ class Coverage(unittest.TestCase):
         self.binding = dict(engine=f.config, stage={}, holds=[],
                             jira={"routes": {"issue": {"authorized": True}}}, acceptance=self.rules)
         f.checks.test_coverage = service._coverage_reader(self.binding)
+        self.capture("test")
+
+    def capture(self, action):
+        f = self.f
         self.gap = f.until("investigation")
-        self.job, self.receipt = next((j, r) for j, r in f.ledger.rows() if j["action"] == "test")
+        self.job, self.receipt = next((j, r) for j, r in f.ledger.rows() if j["action"] == action)
         self.scope = digest([f.config["approval"], self.names, self.job, self.receipt])
         self.path = f.root / (self.scope + ".json")
 
@@ -111,3 +119,52 @@ class Coverage(unittest.TestCase):
         del self.binding["acceptance"]
         with self.assertRaises(ValueError):
             service._coverage_policy(self.binding)
+
+    def test_unchanged_assessment_requires_evidence_at_write(self):
+        f = self.f
+        f.doCleanups()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        self.rules["directory"] = str(f.root)
+        f.worker.broken = False
+        f.checks.test_coverage = service._coverage_reader(self.binding)
+        self.capture("assess")
+        artifact = self.record(self.names)
+        f.until("acceptance", 1)
+        projected = [j for j, _ in f.ledger.rows() if j["action"] == "project"][-1]
+        check = service._Checks.__new__(service._Checks)
+        check.test_coverage = f.checks.test_coverage
+        check.ledger = f.ledger
+        check.binding = self.binding
+        self.assertTrue(check.proof_current(projected))
+        artifact.unlink()
+        self.assertFalse(check.proof_current(projected))
+        f.until("investigation", 1)
+
+    def test_stage_without_publisher_compares_same_coverage(self):
+        f = self.f
+        f.doCleanups()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        gates = stage.Gates()
+        gates.setUp()
+        self.addCleanup(gates.doCleanups)
+        self.rules["directory"] = str(f.root)
+        self.binding.update(engine=f.config, github=gates.f.policy, stage=gates.policy, worker={})
+        f.checks.test_coverage = service._coverage_reader(self.binding)
+        f.checks.stage = adapter = repair.Checks()
+        adapter.failures.clear()
+        submit = adapter.submit
+        with patch.object(adapter, "submit", lambda *args: dict(submit(*args), digest=None)):
+            self.capture("test")
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        for expected in ("investigation", "acceptance"):
+            if expected == "acceptance":
+                self.record(self.names)
+            preview = service._Preview(self.binding, 1, f.ledger.rows(), db)
+            preview.checks.integration = f.checks.integration
+            view = preview._evaluation(f.tracker.items["issue"], run=False)
+            self.assertEqual(view["state"], expected)
+            self.assertEqual(f.until(expected, 1)["last_result"], view["last_result"])
+            self.assertFalse(preview.operations)

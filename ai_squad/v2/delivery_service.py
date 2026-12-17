@@ -386,7 +386,8 @@ class _Preview(delivery._Cycle):
             checks = checks or SimpleNamespace()
             # Reconstruct only settled publication and review history. The
             # comparison must never request a write token or submit a review.
-            checks.publish = checks.attest = self
+            if "publication" in binding:
+                checks.publish = checks.attest = self
             checks.stage = SimpleNamespace(supplement=stage.supplement, supplement_current=stage.supplement_current,
                                            failed_checks=stage.failed_checks, readback=self.readback,
                                            ready=stage.ready)
