@@ -34,11 +34,12 @@ def _matches(value, expected):
                                            for key, item in expected.items())
 
 
-def _covered_result(checks, job, receipt):
+def _covered_result(checks, job, receipt, *, final_fence=None):
     coverage = getattr(checks, "test_coverage", None)
     if coverage is None:
-        return receipt["evidence"], []
-    verified, missing = coverage(deepcopy(job), deepcopy(receipt))
+        valid = final_fence is None or final_fence()
+        return (receipt["evidence"] if valid else None), []
+    verified, missing = coverage(deepcopy(job), deepcopy(receipt), final_fence=final_fence)
     if missing or not verified:
         return None, missing
     return receipt["evidence"] + "/coverage/" + verified, []

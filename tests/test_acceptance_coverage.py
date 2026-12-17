@@ -297,3 +297,27 @@ class Coverage(unittest.TestCase):
 
             with self.subTest(mode=mode), patch.object(service.service, "file_hash", change):
                 self.assertEqual(self.f.checks.test_coverage(self.job, self.receipt), (None, self.names))
+
+    def test_final_authorization_follows_all_artifact_hashes(self):
+        self.record(self.names)
+        self.f.until("acceptance", 1)
+        projection = [j for j, _ in self.f.ledger.rows() if j["action"] == "project"][-1]
+        check = service._Checks.__new__(service._Checks)
+        check.test_coverage = self.f.checks.test_coverage
+        check.ledger = self.f.ledger
+        check.binding = self.binding
+        check.integration = self.f.checks.integration
+        events = []
+        original = service.service.file_hash
+
+        def observe(path):
+            events.append("read")
+            return original(path)
+
+        def revoked():
+            events.append("grant")
+            return False
+
+        with patch.object(service.service, "file_hash", observe):
+            self.assertFalse(check.proof_current(projection, final_fence=revoked))
+        self.assertEqual(events, ["read", "read", "grant"])

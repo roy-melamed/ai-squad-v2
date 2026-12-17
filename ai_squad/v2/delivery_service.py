@@ -158,7 +158,7 @@ def _coverage_reader(binding):
         info = path.lstat()
         return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
-    def verify(job, receipt):
+    def verify(job, receipt, *, final_fence=None):
         names = policy["requirements"][job["outcome"]]
         # Bind the full native receipt, frozen proof, approved specification and
         # ordered checklist. No identifier supplied by a worker becomes a path.
@@ -187,9 +187,15 @@ def _coverage_reader(binding):
                             and service.file_hash(artifact) == entry["artifact"], "invalid artifact")
             # Cooperating writers hold the project lock. Also detect changes
             # across the artifact reads during a lock-free shadow comparison.
-            require(all(version(p) == stamp for p, stamp in observed.items())
-                    and digest(private(path)) == digest(record), "evidence changed during verification")
-            return (None if missing else digest(record)), missing
+            token = digest(record)
+            require(digest(private(path)) == token, "evidence changed during verification")
+            # Finish expensive reads before the grant check. Only a bounded
+            # metadata check remains under the exclusive project writer lock.
+            if final_fence is not None and not final_fence():
+                return None, names
+            require(all(version(p) == stamp for p, stamp in observed.items()),
+                    "evidence changed during grant verification")
+            return (None if missing else token), missing
         except (OSError, ValueError, RecursionError, TypeError):
             return None, names
 
@@ -680,22 +686,23 @@ class _Checks:
             if view["state"] not in ("acceptance", "accepted"):
                 return final_fence()
 
-            def matches_result(work, result):
-                covered, _ = delivery._covered_result(self, work, result)
+            def matches_result(work, result, *, final=False):
+                covered, _ = delivery._covered_result(
+                    self, work, result, final_fence=final_fence if final else None,
+                )
                 return covered is not None and covered == view["last_result"]
 
             if view["candidate"] == item["revision"]:
                 # An unchanged baseline needs the original assessment, no merge.
-                if not final_fence():
-                    return False
-                assessments = [j for j, r in rows if j["action"] == "assess"
+                assessments = [(j, r) for j, r in rows if j["action"] == "assess"
                                and j["revision"] == item["revision"] and matches_result(j, r)]
                 return (item["id"] not in self.binding["engine"].get("diagnostics", [])
                         and len(assessments) == 1
                         and not any(j["action"] in ("repair", "review", "test") for j, _ in rows)
-                        and any(j["action"] == "retire" and j["packet"]["work"] == assessments[0]["id"]
-                                and j["packet"]["binding"] == assessments[0]["packet"]["binding"]
-                                for j, _ in rows))
+                        and any(j["action"] == "retire" and j["packet"]["work"] == assessments[0][0]["id"]
+                                and j["packet"]["binding"] == assessments[0][0]["packet"]["binding"]
+                                for j, _ in rows)
+                        and matches_result(*assessments[0], final=True))
             tests = [(j, r) for j, r in rows if j["action"] == "test"
                      and j["revision"] == view["candidate"] and matches_result(j, r)]
             if len(tests) != 1:
@@ -727,8 +734,8 @@ class _Checks:
         current = self.integration(self.binding["engine"], item, proof["revision"], review)
         # The remote read can outlive an evidence withdrawal. Revalidate just
         # before authorizing a projection, including a recovered split write.
-        return digest(current) == digest(proof) and final_fence() and (
-            job["action"] != "project" or matches_result(*tests[0])
+        return digest(current) == digest(proof) and (
+            job["action"] != "project" or matches_result(*tests[0], final=True)
         )
 
 
