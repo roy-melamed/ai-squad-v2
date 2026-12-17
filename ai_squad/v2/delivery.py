@@ -398,7 +398,7 @@ class _Cycle:
         source = getattr(self.checks, "existing", None)
         existing = source.candidate(item["id"]) if source is not None else None
         changed = False
-        if existing is not None and phase == "review" and attempt == 0:
+        if existing is not None and phase in ("review", "repair"):
             def preflight():
                 nonlocal changed
                 changed = not source.current(item["id"], existing)
@@ -422,7 +422,7 @@ class _Cycle:
             self._effect(job, lambda reserved: self.worker.send(reserved, reserved["packet"]),
                          preflight=preflight)
         if changed:
-            # A provisioned reviewer whose input changed has no work receipt.
+            # A provisioned worker whose input changed has no work receipt.
             # Retire that exact unused lease without dispatching a replacement.
             if provision is not None:
                 unused = dict(provision, worker=binding["worker"],
@@ -452,12 +452,19 @@ class _Cycle:
             return None
         adapter = getattr(self.checks, action["action"])
         if run and adapter.ready(action):
+            source = getattr(self.checks, "existing", None)
+            existing = source.candidate(item["id"]) if source is not None else None
+
+            def candidate_current():
+                return existing is None or source.current(item["id"], existing)
+
             def current():
                 page = deepcopy(self.tracker.read())
                 return (_snapshot(page, self.config).get(item["id"]) == item
-                        and _authorized(self.checks, self.config, page))
+                        and _authorized(self.checks, self.config, page) and candidate_current())
 
-            self._effect(action, lambda reserved: adapter.submit(reserved, current))
+            self._effect(action, lambda reserved: adapter.submit(reserved, current),
+                         preflight=candidate_current if existing is not None else None)
         return None
 
     def _proof(self, item, candidate, review):

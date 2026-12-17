@@ -128,3 +128,52 @@ class Existing(unittest.TestCase):
                 self.f.checks.attest.readback(job)
         with patch.dict(job["packet"], published={"status":"pass"}), self.assertRaises(ValueError):
             self.f.checks.attest.readback(job)
+
+    def test_negative_review_drift_stops_derived_repair(self):
+        self.f.worker.review_fails = True
+        for _ in range(8):
+            self.f.scan()
+            if any(j["action"] == "review" for j in self.f.worker.calls):
+                break
+        self.gates.pr["head"]["sha"] = data.FROZEN
+        for _ in range(5):
+            self.f.scan()
+        self.assertEqual([j["action"] for j in self.f.worker.calls], ["provision", "review", "retire"])
+        self.assertEqual(self.f.tracker.items["issue"]["projection"]["state"], "held")
+        self.assertFalse(self.posts or self.gates.writes or self.f.worker.bindings)
+
+    def test_pr_closed_between_repair_provision_and_dispatch(self):
+        self.f.worker.review_fails = True
+        for _ in range(8):
+            self.f.scan()
+            if any(j["action"] == "provision" and j["packet"]["phase"] == "repair" for j in self.f.worker.calls):
+                break
+        self.gates.pr.update(state="closed")
+        for _ in range(4):
+            self.f.scan()
+        self.assertEqual([j["action"] for j in self.f.worker.calls],
+                         ["provision", "review", "retire", "provision", "retire"])
+        self.assertFalse(self.posts or self.gates.writes or self.f.worker.bindings)
+
+    def test_changed_origin_after_repair_never_publishes(self):
+        self.f.worker.review_fails = True
+        sent = []
+
+        class Publication:
+            def ready(self, job):
+                return True
+
+            def submit(self, job, current):
+                sent.append(job)
+
+        self.f.checks.publish = Publication()
+        for _ in range(10):
+            self.f.scan()
+            if any(j["action"] == "repair" for j in self.f.worker.calls):
+                break
+        self.gates.pr["head"]["ref"] = "other/drift"
+        for _ in range(6):
+            self.f.scan()
+        self.assertTrue(any(j["action"] == "repair" for j in self.f.worker.calls))
+        self.assertFalse(sent or self.posts or self.gates.writes or self.f.worker.bindings)
+        self.assertFalse(any(job["action"] == "publish" for job, _ in self.f.ledger.rows()))
