@@ -639,7 +639,7 @@ class _Checks:
                 and marker["revision"] == proof["head"] == action["revision"]
                 and proof["base"] == job["revision"] and self.stage.failed_checks(action) == proof)
 
-    def proof_current(self, job):
+    def proof_current(self, job, *, final_fence=lambda: True):
         """Reconstruct from durable receipts, even during split write recovery."""
         packet = job["packet"]
         item = dict(id=job["outcome"], criterion=job["criterion"], revision=packet["input_revision"])
@@ -650,13 +650,16 @@ class _Checks:
         if job["action"] == "project":
             view = packet["intent"]["projection"]
             if view["state"] not in ("acceptance", "accepted"):
-                return True
+                return final_fence()
+
             def matches_result(work, result):
                 covered, _ = delivery._covered_result(self, work, result)
                 return covered is not None and covered == view["last_result"]
 
             if view["candidate"] == item["revision"]:
                 # An unchanged baseline needs the original assessment, no merge.
+                if not final_fence():
+                    return False
                 assessments = [j for j, r in rows if j["action"] == "assess"
                                and j["revision"] == item["revision"] and matches_result(j, r)]
                 return (item["id"] not in self.binding["engine"].get("diagnostics", [])
@@ -696,7 +699,7 @@ class _Checks:
         current = self.integration(self.binding["engine"], item, proof["revision"], review)
         # The remote read can outlive an evidence withdrawal. Revalidate just
         # before authorizing a projection, including a recovered split write.
-        return digest(current) == digest(proof) and (
+        return digest(current) == digest(proof) and final_fence() and (
             job["action"] != "project" or matches_result(*tests[0])
         )
 
@@ -760,7 +763,7 @@ def _scan(registry, document, project, slots):
                 return False
             if job["action"] == "project":
                 # Split writes change the issue. Jira verifies their native history.
-                return checks.proof_current(job) and fence() == grant
+                return checks.proof_current(job, final_fence=lambda: fence() == grant)
             if (job["action"] in ("provision", "test") and job["packet"]["phase"] == "test"
                     and not checks.proof_current(job)):
                 return False

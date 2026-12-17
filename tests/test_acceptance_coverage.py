@@ -213,3 +213,58 @@ class Coverage(unittest.TestCase):
             self.assertEqual(current["operations"], previous["operations"])
             self.assertNotEqual(current["coverage"], previous["coverage"])
         self.assertFalse(fixture.jira.posts)
+
+    def test_split_write_recovery_checks_evidence_after_final_grant_read(self):
+        fixture = supervisor.Supervisor()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fixture.jira.oauth()
+        fixture.jira.empty_screen = fixture.jira.lost = True
+        del fixture.binding["jira"]["write_credential"]
+        fixture.binding["acceptance"] = dict(directory=str(self.f.root), requirements={"ABC-1": self.names})
+        supervisor.write(fixture.registry, fixture.document)
+        fixture.grant["binding"] = digest(fixture.binding)
+        fixture.prepare()
+
+        def cycle():
+            return service._scan(fixture.registry, fixture.document, "ABC", 1)["states"].get("ABC-1")
+
+        artifact = None
+        for _ in range(18):
+            if cycle() == "acceptance":
+                break
+            for j, r in service._rows(fixture.folder, "ABC"):
+                if j["action"] == "test" and r and r["status"] == "pass" and artifact is None:
+                    self.scope = digest([fixture.binding["engine"]["approval"], self.names, j, r])
+                    self.path = self.f.root / (self.scope + ".json")
+                    artifact = self.record(self.names)
+        else:
+            self.fail("no pending acceptance")
+        fixture.jira.lost = False
+        count = len(fixture.jira.posts)
+        original = service._Checks.proof_current
+        withdrawn = []
+
+        def during_grant(check, job, **kwargs):
+            if job["action"] == "project" and job["packet"]["intent"]["projection"]["state"] == "acceptance":
+                grant = kwargs["final_fence"]
+
+                def revoke():
+                    result = grant()
+                    if artifact.exists():
+                        artifact.unlink()
+                        withdrawn.append(True)
+                    return result
+
+                kwargs["final_fence"] = revoke
+            return original(check, job, **kwargs)
+
+        with patch.object(service._Checks, "proof_current", during_grant):
+            self.assertEqual(cycle(), "held")
+        self.assertEqual(withdrawn, [True])
+        self.assertEqual(len(fixture.jira.posts), count)
+        self.record(self.names)
+        self.assertEqual(cycle(), "acceptance")
+        self.assertEqual(len(fixture.jira.posts), count + 2)
+        cycle()
+        self.assertEqual(len(fixture.jira.posts), count + 2)
