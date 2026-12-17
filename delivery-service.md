@@ -387,5 +387,6 @@ test exit code alone. A missing adapter leaves the outcome under investigation.
 The service rechecks the record and artifacts on each scan. Missing coverage
 opens one coordinator investigation without running tests again or asking
 for acceptance. Changed evidence invalidates the previous question. The
-same checks apply during read-only comparison. No evidence file grants
+same checks apply during read-only comparison. The comparison decision
+includes a coverage digest of the ordered names, last result and question. No evidence file grants
 spending, release authority, or permission to run a new test.

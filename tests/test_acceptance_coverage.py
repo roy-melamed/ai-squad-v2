@@ -11,6 +11,7 @@ from ai_squad.v2.dispatch import digest
 import test_delivery as flow
 import test_check_repair as repair
 import test_stage as stage
+import test_delivery_service as supervisor
 
 
 class Coverage(unittest.TestCase):
@@ -186,3 +187,29 @@ class Coverage(unittest.TestCase):
             self.assertEqual(view["state"], expected)
             self.assertEqual(f.until(expected, 1)["last_result"], view["last_result"])
             self.assertFalse(preview.operations)
+
+    def test_shadow_detects_replacement_even_when_operations_match(self):
+        fixture = supervisor.Supervisor()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        binding = fixture.binding
+        binding["acceptance"] = dict(directory=str(self.f.root), requirements={"ABC-1": self.names})
+
+        def evaluate(preview, item, run):
+            # Keep the simulated upstream observation and all operations constant.
+            return self.f.scan()["outcomes"]["issue"]
+
+        with patch.object(service._Preview, "_evaluation", evaluate):
+            self.record(self.names)
+            original = service.propose(fixture.state, binding, 100)
+            original.pop("reservations")
+            binding["comparison"] = original
+            self.assertTrue(service.shadow(fixture.state, binding)["matches"])
+            self.record(self.names, value=b"updated")
+            comparison = service.shadow(fixture.state, binding)
+            self.assertFalse(comparison["matches"])
+            current = comparison["proposed"]["items"]["ABC-1"]["decision"]
+            previous = original["items"]["ABC-1"]["decision"]
+            self.assertEqual(current["operations"], previous["operations"])
+            self.assertNotEqual(current["coverage"], previous["coverage"])
+        self.assertFalse(fixture.jira.posts)

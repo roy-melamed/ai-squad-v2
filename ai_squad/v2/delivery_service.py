@@ -508,6 +508,11 @@ def propose(state, binding, observed_at):
         view = preview.report["outcomes"][key]
         item["decision"] = dict(state=view["state"], owner=view["owner"], candidate=view["candidate"],
                                 next_action=view["next_action"], operations=preview.operations.get(key, []))
+        if "acceptance" in binding:
+            # Reservations are intentionally outside the comparison export.
+            # Bind the proof and question even when the next operation is unchanged.
+            names = binding["acceptance"]["requirements"].get(key)
+            item["decision"]["coverage"] = digest([names, view["last_result"], view["question"]])
     require((blocked, bridges) == _verification(state, binding), "intake evidence changed during comparison")
     require(rows == (_rows(folder, state.name) if os.path.lexists(folder) else []),
             "delivery journal changed during comparison")
