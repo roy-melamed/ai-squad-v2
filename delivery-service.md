@@ -363,8 +363,11 @@ configuration to upgrade. Preview the migration before switching writers.
 The independent verification adapter owns the directory. Keep it outside
 candidate checkouts and inaccessible to untrusted workers. It must verify
 each observation and its source before attesting. It can verify retained
-artifacts without replaying an operation. Copy redacted evidence as nonempty
-private files named by lowercase SHA-256 of their contents. Atomically write
+artifacts without replaying an operation. Publish, replace or withdraw evidence only while
+holding the same exclusive project `writer.lock` as the supervisor. Store
+redacted evidence as immutable, nonempty private files up to 16 MiB each,
+named by lowercase SHA-256 of their contents. Keep the directory dedicated
+to evidence so unrelated file changes cannot interrupt a comparison. Atomically write
 a private `<scope>.json` with exactly these fields.
 
 ```json

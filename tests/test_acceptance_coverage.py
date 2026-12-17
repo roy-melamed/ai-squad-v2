@@ -268,3 +268,21 @@ class Coverage(unittest.TestCase):
         self.assertEqual(len(fixture.jira.posts), count + 2)
         cycle()
         self.assertEqual(len(fixture.jira.posts), count + 2)
+
+    def test_attestation_replaced_or_removed_during_artifact_hash(self):
+        original = service.service.file_hash
+        for mode in ("replace", "remove", "artifact"):
+            self.record(self.names)
+
+            def change(path):
+                result = original(path)
+                if mode == "replace":
+                    self.record(self.names, value=b"replacement")
+                elif mode == "remove":
+                    self.path.unlink()
+                else:
+                    path.write_bytes(b"mutated")
+                return result
+
+            with self.subTest(mode=mode), patch.object(service.service, "file_hash", change):
+                self.assertEqual(self.f.checks.test_coverage(self.job, self.receipt), (None, self.names))

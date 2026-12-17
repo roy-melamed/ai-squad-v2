@@ -154,6 +154,10 @@ def _coverage_reader(binding):
         return None
     root = Path(policy["directory"])
 
+    def version(path):
+        info = path.lstat()
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
     def verify(job, receipt):
         names = policy["requirements"][job["outcome"]]
         # Bind the full native receipt, frozen proof, approved specification and
@@ -161,7 +165,9 @@ def _coverage_reader(binding):
         scope = digest([binding["engine"]["approval"], names, job, receipt])
         try:
             _private(root, stat.S_ISDIR)
-            record = private(root / (scope + ".json"))
+            path = root / (scope + ".json")
+            observed = {root: version(root), path: version(path)}
+            record = private(path)
             require(isinstance(record, dict) and set(record) == {"scope", "checks"}
                     and record["scope"] == scope and isinstance(record["checks"], dict)
                     and set(record["checks"]) <= set(names), "invalid evidence record")
@@ -175,8 +181,14 @@ def _coverage_reader(binding):
                     continue
                 artifact = root / entry["artifact"]
                 _private(artifact, stat.S_ISREG)
-                if not artifact.stat().st_size or service.file_hash(artifact) != entry["artifact"]:
-                    missing.append(name)
+                if artifact not in observed:
+                    observed[artifact] = version(artifact)
+                    require(0 < observed[artifact][2] <= 16 * 1024 * 1024
+                            and service.file_hash(artifact) == entry["artifact"], "invalid artifact")
+            # Cooperating writers hold the project lock. Also detect changes
+            # across the artifact reads during a lock-free shadow comparison.
+            require(all(version(p) == stamp for p, stamp in observed.items())
+                    and digest(private(path)) == digest(record), "evidence changed during verification")
             return (None if missing else digest(record)), missing
         except (OSError, ValueError, RecursionError, TypeError):
             return None, names
