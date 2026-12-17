@@ -104,7 +104,7 @@ class ProtectedStage:
                    author=author, principal=principal, criterion=job["criterion"])
         url = verify(git, pin)
         now = datetime.now(timezone.utc).replace(tzinfo=None)
-        minimum, _ = git._stage(base)
+        minimum, protection = git._stage(base)
         _require(minimum >= 1 and review.get("attested") is True and
                  git._reviews(pull, review, ident, principal, author, minimum, now)["state"] == "APPROVED")
         result = git.get(f"{git.root}/commits/{head}/check-runs?filter=latest&per_page=100")
@@ -127,6 +127,7 @@ class ProtectedStage:
         if checks.keys() != required.keys() or not any(x["result"] == "failure" for x in checks.values()):
             return None
         _require(verify(git, pin) == url)
+        self._approval(number, head, base, minimum, protection)
         return dict(head=head, base=base, url=url, checks=checks)
 
     def _open(self, job):
@@ -156,6 +157,12 @@ class ProtectedStage:
         approval = git._reviews(pull, review, ident, principal, author, minimum, now)
         _require(approval["state"] == "APPROVED")
         git._checks(head, now, pre_merge=True)
+        self._approval(number, head, base, minimum, protection)
+        return pull
+
+    def _approval(self, number, head, base, minimum, protection):
+        git = self.github
+        p = git.policy
         owner, name = p["repository"].split("/")
         query = dict(query=_THREADS, variables=dict(owner=owner, name=name, number=number))
         response = (git.reader.request("POST", "/graphql", query) if git.reader is not None
@@ -171,7 +178,6 @@ class ProtectedStage:
                  and isinstance(threads["nodes"], list)
                  and all(row["isResolved"] is True for row in threads["nodes"])
                  and git._stage(base) == (minimum, protection))
-        return pull
 
     def _strict_base(self, base):
         git = self.github

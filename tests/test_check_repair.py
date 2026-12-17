@@ -37,6 +37,9 @@ class Evidence(unittest.TestCase):
 
     def test_wrong_provenance_fails_closed(self):
         for record, change in [
+            (self.gates.decision, dict(reviewDecision="CHANGES_REQUESTED")),
+            (self.gates.decision, dict(reviewDecision="REVIEW_REQUIRED")),
+            (self.gates.decision["reviewThreads"]["nodes"][0], dict(isResolved=False)),
             (self.row, dict(app={"id": 7})), (self.row, dict(head_sha=git.BASE)),
             (self.data, dict(total_count=200)), (self.row, dict(id=21)),
             (self.gates.pr["head"], dict(ref="another")),
@@ -287,6 +290,13 @@ class Correction(unittest.TestCase):
             self.assertEqual(preview.jobs[job["id"]], (job, None))
             preview._external({}, job, True)
             self.assertEqual(len(preview.operations["issue"]), 1)
+
+        test = dict(job, id="test-provision", action="provision", packet={"phase": "test"})
+        preview.profile = {"worker": "tester"}
+        with self.assertRaises(ValueError):
+            preview._effect(test, None, preflight=lambda: False)
+        preview._effect(test, None, preflight=lambda: True)
+        self.assertEqual(preview.operations["issue"][-1]["phase"], "test")
 
     def test_read_error_retires_unused_worker(self):
         for _ in range(20):
