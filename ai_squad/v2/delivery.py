@@ -34,6 +34,16 @@ def _matches(value, expected):
                                            for key, item in expected.items())
 
 
+def _covered_result(checks, job, receipt):
+    coverage = getattr(checks, "test_coverage", None)
+    if coverage is None:
+        return receipt["evidence"], []
+    verified, missing = coverage(deepcopy(job), deepcopy(receipt))
+    if missing or not verified:
+        return None, missing
+    return receipt["evidence"] + "/coverage/" + verified, []
+
+
 def _integer(value):
     return type(value) is int and value >= 0
 
@@ -937,6 +947,14 @@ class _Cycle:
                 continue
             if phase == "test" and _encode(job["packet"]["integration"]) != _encode(integration):
                 return view("held", "frozen integration evidence changed", candidate=candidate, last=last)
+            # A passing harness can exercise only part of the frozen outcome.
+            # Check coverage on every scan, including when consuming an owner reply.
+            covered, missing = _covered_result(self.checks, job, receipt)
+            if not covered:
+                reason = "Verify required evidence for " + ", ".join(missing)
+                return {**view("investigation", reason, candidate=candidate, last=last),
+                        **self._investigation(item, job, reason)}
+            last = covered
             question = {
                 "id": _key(item["id"], item["criterion"], candidate, self.config["generation"], last),
                 "recommendation": "Accept the verified candidate",

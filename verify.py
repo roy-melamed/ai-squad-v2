@@ -28,6 +28,8 @@ REQUIRED = {
 
 
 DELIVERY_REQUIRED = {
+    "acceptance_coverage":
+        "test_acceptance_coverage.Coverage.test_partial_pass_does_not_ask_owner_or_repeat_work",
     "unchanged_acceptance": "test_delivery_service.Supervisor.test_unchanged_assessment_reaches_acceptance",
     "withdrawn_permission": "test_delivery_service.Supervisor.test_revoked_at_send",
     "recovery_ci": "test_delivery_service.Supervisor.test_split_acceptance_revalidates_ci",

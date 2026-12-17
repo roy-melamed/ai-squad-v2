@@ -97,7 +97,9 @@ class Evidence(unittest.TestCase):
         gates = stage.Gates()
         gates.setUp()
         self.addCleanup(gates.doCleanups)
-        binding = dict(engine=self.f.config, github=gates.f.policy, stage=gates.policy, worker={})
+        binding = dict(engine=self.f.config, github=gates.f.policy, stage=gates.policy, worker={},
+                       holds=[], jira={"routes": {"issue": {"authorized": True}}},
+                       acceptance=dict(directory=str(self.f.root), requirements={"issue": ["integration"]}))
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         with patch.object(stage.ProtectedStage, "supplement", return_value=self.plan) as check:
@@ -129,7 +131,9 @@ class Evidence(unittest.TestCase):
         gates = stage.Gates()
         gates.setUp()
         self.addCleanup(gates.doCleanups)
-        binding = dict(engine=self.f.config, github=gates.f.policy, stage=gates.policy, worker={})
+        binding = dict(engine=self.f.config, github=gates.f.policy, stage=gates.policy, worker={},
+                       holds=[], jira={"routes": {"issue": {"authorized": True}}},
+                       acceptance=dict(directory=str(self.f.root), requirements={"issue": ["integration"]}))
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         preview = _Preview(binding, 1, rows, db)

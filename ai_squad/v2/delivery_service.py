@@ -126,7 +126,66 @@ def _verify(state, binding):
     return _verification(state, binding)[0]
 
 
+def _coverage_policy(binding):
+    """The reviewed adapter owns the proof directory. Workers have no write access."""
+    policy = binding.get("acceptance")
+    if "stage" not in binding and policy is None:
+        return None
+    require(isinstance(policy, dict) and set(policy) == {"directory", "requirements"}
+            and isinstance(policy["directory"], str) and Path(policy["directory"]).is_absolute(),
+            "missing acceptance evidence directory")
+    rules = policy["requirements"]
+    routes = binding["jira"]["routes"]
+    expected = {key for key, route in routes.items()
+                if route["authorized"] and key not in binding["holds"]
+                and key not in binding["engine"].get("diagnostics", [])}
+    require(isinstance(rules, dict) and set(rules) == expected and all(
+        isinstance(names, list) and 0 < len(names) <= 12
+        and all(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,62}", name)
+                and name == name.strip() for name in names)
+        and len(set(names)) == len(names) for names in rules.values()),
+        "incomplete acceptance evidence requirements")
+    return policy
+
+
+def _coverage_reader(binding):
+    policy = _coverage_policy(binding)
+    if policy is None:
+        return None
+    root = Path(policy["directory"])
+
+    def verify(job, receipt):
+        names = policy["requirements"][job["outcome"]]
+        # Bind the full native receipt, frozen proof, approved specification and
+        # ordered checklist. No identifier supplied by a worker becomes a path.
+        scope = digest([binding["engine"]["approval"], names, job, receipt])
+        try:
+            _private(root, stat.S_ISDIR)
+            record = private(root / (scope + ".json"))
+            require(isinstance(record, dict) and set(record) == {"scope", "checks"}
+                    and record["scope"] == scope and isinstance(record["checks"], dict)
+                    and set(record["checks"]) <= set(names), "invalid evidence record")
+            missing = []
+            for name in names:
+                entry = record["checks"].get(name)
+                if (not isinstance(entry, dict) or set(entry) != {"status", "artifact"}
+                        or entry["status"] != "pass" or not isinstance(entry["artifact"], str)
+                        or not re.fullmatch(_SHA, entry["artifact"])):
+                    missing.append(name)
+                    continue
+                artifact = root / entry["artifact"]
+                _private(artifact, stat.S_ISREG)
+                if not artifact.stat().st_size or service.file_hash(artifact) != entry["artifact"]:
+                    missing.append(name)
+            return (None if missing else digest(record)), missing
+        except (OSError, ValueError, RecursionError, TypeError):
+            return None, names
+
+    return verify
+
+
 def _verification(state, binding):
+    _coverage_policy(binding)
     engine, jira = binding["engine"], binding["jira"]
     project = state.name
     require(all(adapter[key] == engine[key]
@@ -319,8 +378,7 @@ class _Preview(delivery._Cycle):
         if "adoptions" in binding:
             checks = SimpleNamespace(existing=ExistingChanges(GitHubIntegration(binding["github"]),
                                                              binding["adoptions"]))
-        if rows and any(binding["engine"].get(key) for key in (
-                "repair_failed_checks", "review_supplements", "frozen_retests")):
+        if rows and "stage" in binding:
             from .stage import ProtectedStage
             github = GitHubIntegration(binding["github"])
             stage = ProtectedStage(github, binding["engine"], binding["stage"], lambda _: False,
@@ -333,6 +391,9 @@ class _Preview(delivery._Cycle):
                                            failed_checks=stage.failed_checks, readback=self.readback,
                                            ready=stage.ready)
             checks.integration = github.integration
+        if "stage" in binding or "acceptance" in binding:
+            checks = checks or SimpleNamespace()
+            checks.test_coverage = _coverage_reader(binding)
         super().__init__(binding["engine"], self, self, self, checks, observed_at, report)
 
     def _external(self, item, action, run):
@@ -513,6 +574,7 @@ def _grant(state, binding, registry, document):
 class _Checks:
     def __init__(self, binding, ledger, fence):
         self.github = GitHubIntegration(binding["github"])
+        self.test_coverage = _coverage_reader(binding)
         self.adoptions = binding.get("adoptions", {})
         self.existing = ExistingChanges(self.github, self.adoptions)
         self.diagnostics = {}
@@ -585,10 +647,14 @@ class _Checks:
             view = packet["intent"]["projection"]
             if view["state"] not in ("acceptance", "accepted"):
                 return True
+            def matches_result(work, result):
+                covered, _ = delivery._covered_result(self, work, result)
+                return covered is not None and covered == view["last_result"]
+
             if view["candidate"] == item["revision"]:
                 # An unchanged baseline needs the original assessment, no merge.
                 assessments = [j for j, r in rows if j["action"] == "assess"
-                               and j["revision"] == item["revision"] and r["evidence"] == view["last_result"]]
+                               and j["revision"] == item["revision"] and matches_result(j, r)]
                 return (item["id"] not in self.binding["engine"].get("diagnostics", [])
                         and len(assessments) == 1
                         and not any(j["action"] in ("repair", "review", "test") for j, _ in rows)
@@ -596,7 +662,7 @@ class _Checks:
                                 and j["packet"]["binding"] == assessments[0]["packet"]["binding"]
                                 for j, _ in rows))
             tests = [j for j, r in rows if j["action"] == "test" and j["revision"] == view["candidate"]
-                     and r["evidence"] == view["last_result"]]
+                     and matches_result(j, r)]
             if len(tests) != 1:
                 return False
             packet = tests[0]["packet"]

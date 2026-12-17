@@ -348,3 +348,44 @@ A changed result calls for reconciliation. Start the correction from the
 unchanged protected base and retain the rejected candidate in the exclusion
 list. The existing repair limit applies. Exhaustion opens an investigation.
 A previous approval cannot carry over to the new head.
+
+## Require evidence for each acceptance criterion
+
+A successful test run describes the checks it ran. For each protected stage
+binding, set `acceptance.directory` to an absolute private directory and
+`acceptance.requirements` to a map of outcome IDs to ordered, distinct,
+human-readable check names. Include every authorized outcome except held
+and diagnostic routes. For example, list the simulation and the external
+round trip separately when both are required. Freeze this in the reviewed
+binding before activation. A service with a stage binding needs this
+configuration to upgrade. Preview the migration before switching writers.
+
+The independent verification adapter owns the directory. Keep it outside
+candidate checkouts and inaccessible to untrusted workers. It must verify
+each observation and its source before attesting. It can verify retained
+artifacts without replaying an operation. Copy redacted evidence as nonempty
+private files named by lowercase SHA-256 of their contents. Atomically write
+a private `<scope>.json` with exactly these fields.
+
+```json
+{
+  "scope": "<digest>",
+  "checks": {
+    "simulation": {"status": "pass", "artifact": "<sha256>"},
+    "external round trip": {"status": "pass", "artifact": "<sha256>"}
+  }
+}
+```
+
+Compute `scope` using `dispatch.digest([engine["approval"], names, job, receipt])`
+with the frozen name list and the complete logical journal entries. This binds
+the approved specification, project, worker, session, revision and result.
+The digest provides integrity. The adapter and directory isolation provide
+provenance. Never issue a live check from a stub, a model assertion or the
+test exit code alone. A missing adapter leaves the outcome under investigation.
+
+The service rechecks the record and artifacts on each scan. Missing coverage
+opens one coordinator investigation without running tests again or asking
+for acceptance. Changed evidence invalidates the previous question. The
+same checks apply during read-only comparison. No evidence file grants
+spending, release authority, or permission to run a new test.
