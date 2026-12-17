@@ -22,13 +22,14 @@ _THREADS = """query($owner:String!, $name:String!, $number:Int!) {
 class ProtectedStage:
     """Only the live supervisor constructs this adapter inside the writer fence."""
 
-    def __init__(self, github, engine, policy, permitted, *, request=_request):
+    def __init__(self, github, engine, policy, permitted, *, request=_request, credential=app_token, put=_token_request):
         self.github, self.engine = github, deepcopy(engine)
         self.policy, self.permitted, self.request = deepcopy(policy), permitted, request
+        self.credential, self.put = credential, put
         p = github.policy
         _require(p["branch"] == "stage" and not p.get("comment_reviewers")
-                 and set(policy) in ({"author", "credential", "routes"},
-                                     {"author", "credential", "routes", "app_identity"})
+                 and set(policy) == {"author", "credential", "routes", "app_identity", "destination_ruleset"}
+                 and _id(policy["destination_ruleset"])
                  and _id(policy["author"]) not in p["reviewers"].values()
                  and isinstance(policy["routes"], dict) and policy["routes"])
         for key, route in policy["routes"].items():
@@ -112,9 +113,32 @@ class ProtectedStage:
         _require(git._stage(base)[0] >= 1)
         _require(git.get(git.branch)["commit"]["sha"] == base)
 
+    def _destination(self, job, pull):
+        """The merge API leases only the head. Fence all other destinations on the server."""
+        git = self.github
+        ident = self.policy["destination_ruleset"]
+        rules = git.get(f"{git.root}/rulesets/{ident}")
+        _require(_id(rules["id"]) == ident and rules["target"] == "branch"
+                 and rules["source_type"] == "Repository" and rules["source"] == git.policy["repository"]
+                 and rules["enforcement"] == "active"
+                 and rules["conditions"] == {"ref_name": {"include": ["~ALL"], "exclude": ["refs/heads/stage"]}}
+                 and any(rule["type"] == "update" and not rule.get("parameters")
+                         for rule in rules["rules"])
+                 and isinstance(rules["bypass_actors"], list)
+                 and all(row["actor_type"] == "RepositoryRole" and row["actor_id"] == 5
+                         and row["bypass_mode"] == "always" for row in rules["bypass_actors"]))
+        # An installation with only contents/PR write is not an administrator.
+        # Recheck even if the server would reject the new destination.
+        pr = git.get(pull)
+        _require(pr["state"] == "open" and pr["draft"] is False and pr["base"]["ref"] == "stage"
+                 and pr["base"]["sha"] == job["packet"]["input_revision"]
+                 and pr["head"]["sha"] == job["revision"]
+                 and pr["base"]["repo"]["id"] == git.policy["repository_id"])
+
     def ready(self, job):
         try:
-            self._open(job)
+            pull = self._open(job)
+            self._destination(job, pull)
             self._strict_base(job["packet"]["input_revision"])
             return True
         except (ValueError, OSError, AttributeError, TypeError, LookupError, HTTPException):
@@ -122,18 +146,16 @@ class ProtectedStage:
 
     def submit(self, job, current):
         pull = self._open(job)
-        git, base = self.github, job["packet"]["input_revision"]
-        request, credential = self.request, self.policy["credential"]
-        if "app_identity" in self.policy:
-            app = dict(key=credential, identity=self.policy["app_identity"])
-            credential = app_token(app, git, self.policy["author"], publisher=True)
-            request = _token_request
+        base = job["packet"]["input_revision"]
+        app = dict(key=self.policy["credential"], identity=self.policy["app_identity"])
+        credential = self.credential(app, self.github, self.policy["author"], publisher=True)
         _require(current() is True and self.permitted(job) is True)
         # GitHub leases the head. Strict required checks enforce ancestry
         # server-side. With a single direct child and no bypass or rewinds,
         # no newer stage can be a proper ancestor of the leased head.
         self._strict_base(base)
-        request("PUT", pull + "/merge", credential, dict(sha=job["revision"], merge_method="merge"))
+        self._destination(job, pull)
+        self.put("PUT", pull + "/merge", credential, dict(sha=job["revision"], merge_method="merge"))
         # A successful HTTP response is never sufficient for test dispatch.
         return self.readback(job)
 

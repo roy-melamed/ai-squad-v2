@@ -24,10 +24,16 @@ class Gates(unittest.TestCase):
         f.responses[data.ROOT + "/git/commits/" + data.HEAD]["parents"] = [dict(sha=data.BASE)]
         f.policy["credential"] = "read"
         self.git = GitHubIntegration(f.policy, get=f.responses.__getitem__)
-        self.policy = dict(author=8, credential="write",
+        self.guard = dict(id=11, target="branch", source="org/repo", source_type="Repository",
+                          enforcement="active", rules=[dict(type="update")],
+                          conditions=dict(ref_name=dict(include=["~ALL"], exclude=["refs/heads/stage"])),
+                          bypass_actors=[dict(actor_type="RepositoryRole", actor_id=5, bypass_mode="always")])
+        f.responses[data.ROOT + "/rulesets/11"] = self.guard
+        self.policy = dict(author=8, credential="key", app_identity={}, destination_ruleset=11,
                            routes=dict(issue=dict(criterion="one", base=data.BASE, prefix="work/fix-")))
         self.permitted = True
-        self.stage = ProtectedStage(self.git, f.config, self.policy, lambda _: self.permitted, request=self.api)
+        self.stage = ProtectedStage(self.git, f.config, self.policy, lambda _: self.permitted, request=self.api,
+                                    credential=lambda *args, **kwargs: "write", put=self.api)
         self.job = dict(project="demo", action="stage", worker="integration", outcome="issue", criterion="one",
                         revision=data.HEAD, packet=dict(generation="grant", repository="org/repo",
                                                         input_revision=data.BASE, review=f.review))
@@ -82,6 +88,24 @@ class Gates(unittest.TestCase):
                 self.stage.submit(self.job, lambda: current)
         self.assertFalse(self.writes)
 
+    def test_retarget_and_changed_destination_guard_block_merge(self):
+        def retarget():
+            self.pr["base"]["ref"] = "main"
+            return True
+
+        self.assertTrue(self.stage.ready(self.job))
+        with self.assertRaises(ValueError):
+            self.stage.submit(self.job, retarget)
+        self.assertFalse(self.writes)
+        self.pr["base"]["ref"] = "stage"
+        for change in (dict(enforcement="evaluate"), dict(source="other/repo"),
+                       dict(bypass_actors=[dict(actor_type="Integration", actor_id=8, bypass_mode="always")]),
+                       dict(conditions=dict(ref_name=dict(include=["~DEFAULT_BRANCH"], exclude=[]))),
+                       dict(rules=[dict(type="deletion")]), dict(bypass_actors=None)):
+            with patch.dict(self.guard, change):
+                self.assertFalse(self.stage.ready(self.job))
+        self.assertFalse(self.writes)
+
     def test_stage_moved_during_final_authorization(self):
         def change():
             self.responses[data.BRANCH]["commit"]["sha"] = data.FROZEN
@@ -103,7 +127,7 @@ class Gates(unittest.TestCase):
                 raise PermissionError("behind protected base")
             self.fail("unsafe merge attempted")
 
-        self.stage.request = server
+        self.stage.put = server
         with self.assertRaises(PermissionError):
             self.stage.submit(self.job, lambda: True)
         self.assertIsNone(self.stage.readback(self.job))

@@ -91,3 +91,15 @@ allowed reservation IDs to the corresponding source_repair records instead
 of one source_repair record. Only a matching record can run. The reviewer
 may use a fresh session to assess a corrected head. A changed stage after a
 failed frozen test needs a new authorized baseline before further publication.
+
+### Automatic stage destination
+
+A repository administrator must separately authorize and verify an active
+repository branch ruleset with the update restriction, include pattern
+`~ALL`, and sole exclusion `refs/heads/stage`. Supply its numeric ID as
+`stage.destination_ruleset`. Only the repository administrator role may
+have a bypass on that rule. The publisher App must have no bypass. This
+affects other writers on every non-stage branch. Review the impact before
+applying it. The adapter never edits rulesets. Without this server-side
+constraint leave automatic merging disabled. The merge endpoint can lease
+the head but does not lease the destination if someone retargets a PR.

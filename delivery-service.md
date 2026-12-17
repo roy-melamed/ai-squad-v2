@@ -233,8 +233,8 @@ fresh handover. A successful shadow comparison describes initial decisions.
 It grants no authority and supplies no proof of deployment.
 
 * For an already published review, the optional project-level `stage` block
-  contains `author` (numeric account), `credential` (private GitHub writer
-  token file), and `routes` keyed by outcome. Pin each route's `criterion`,
+  contains `author` (numeric bot account), `credential` (private publisher App key file),
+  `app_identity`, `destination_ruleset` and `routes` keyed by outcome. Pin each route’s `criterion`,
   `base` (input SHA) and branch `prefix`, for example `work/fix-`. The
   full head SHA must follow the prefix. Only the literal non-default branch
   `stage` is eligible. Require at least one formal approval by a distinct

@@ -28,6 +28,7 @@ REQUIRED = {
 
 
 DELIVERY_REQUIRED = {
+    "stage_destination": "test_stage.Gates.test_retarget_and_changed_destination_guard_block_merge",
     "second_repair": "test_delivery_service.Supervisor.test_rejected_publication_repairs_again_from_pinned_base_and_retests_once",
     "stage_protection": "test_stage.Gates.test_stage_moved_during_final_authorization",
     "successor": "test_delivery_service.Supervisor.test_successor_runs_normal_full_outcome_after_retired_diagnostic",
