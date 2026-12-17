@@ -28,6 +28,7 @@ REQUIRED = {
 
 
 DELIVERY_REQUIRED = {
+    "restricted_reader": "test_reader.ReaderTests.test_real_stage_read_path_uses_broker_for_graphql_and_rest",
     "stage_destination": "test_stage.Gates.test_retarget_and_changed_destination_guard_block_merge",
     "second_repair": "test_delivery_service.Supervisor.test_rejected_publication_repairs_again_from_pinned_base_and_retests_once",
     "stage_protection": "test_stage.Gates.test_stage_moved_during_final_authorization",

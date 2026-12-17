@@ -22,11 +22,20 @@ authority. Unsupported policies, truncated results and uncertainty hold work.
 """
 from copy import deepcopy
 from datetime import datetime
+from hashlib import sha256
 from http.client import HTTPException, HTTPSConnection
 import json
 import os
+from pathlib import Path
 import re
+import selectors
+import signal
 import stat
+import subprocess
+from time import monotonic
+from urllib.parse import parse_qs, urlencode
+
+from .workers import _decode
 
 from .learning import fingerprint
 
@@ -89,6 +98,122 @@ def _token_request(method, path, token, body=None, *, success=200):
         connection.close()
 
 
+class _ReadBroker:
+    """Limit the private broker to the evidence reads used by this repository."""
+
+    MAX_OUTPUT = 1_000_000
+    TIMEOUT = 10
+
+    def __init__(self, policy):
+        self.repository = policy["repository"]
+        self.branch = policy["branch"]
+        self.path = Path(policy["credential"])
+        self.pin = policy["reader_sha256"]
+        _require(self.path.is_absolute() and re.fullmatch(r"[a-f0-9]{64}", self.pin))
+
+    def _allowed_get(self, path):
+        owner, _ = self.repository.split("/")
+        root = "/repos/" + self.repository
+        branch = r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+-[a-f0-9]{40}"
+        if re.fullmatch(r"/users/[a-z0-9][a-z0-9-]{0,38}%5Bbot%5D", path):
+            return True
+        if path in (root, root + "/branches/" + self.branch,
+                    root + "/branches/" + self.branch + "/protection",
+                    root + "/rules/branches/" + self.branch):
+            return True
+        if not path.startswith(root + "/"):
+            return False
+        suffix = path[len(root):]
+        if any(re.fullmatch(pattern, suffix) for pattern in (
+            r"/git/commits/[a-f0-9]{40}",
+            r"/commits/[a-f0-9]{40}/check-runs\?filter=latest&per_page=100",
+            r"/pulls/[1-9][0-9]{0,9}(?:/reviews\?per_page=100)?",
+            r"/git/ref/heads/" + branch,
+        )):
+            return True
+        if not suffix.startswith("/pulls?"):
+            return False
+        query = suffix.removeprefix("/pulls?")
+        fields = parse_qs(query, strict_parsing=True, max_num_fields=3)
+        head, = fields.get("head", ())
+        return (re.fullmatch(re.escape(owner) + ":" + branch, head) is not None
+                and query == urlencode({"state": "all", "head": head, "per_page": 100}))
+
+    def _allowed_threads(self, body):
+        from .stage import _THREADS
+
+        if (not isinstance(body, dict) or set(body) != {"query", "variables"}
+                or body["query"] != _THREADS or not isinstance(body["variables"], dict)):
+            return False
+        owner, name = self.repository.split("/")
+        variables = body["variables"]
+        number = variables.get("number")
+        return (type(number) is int and 0 < number <= 2_147_483_647
+                and variables == {"owner": owner, "name": name, "number": number})
+
+    def _run(self, fd, payload):
+        deadline = monotonic() + self.TIMEOUT
+        with subprocess.Popen(
+            [f"/proc/self/fd/{fd}"], pass_fds=(fd,), cwd="/", env={}, start_new_session=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        ) as process:
+            finished = False
+            try:
+                process.stdin.write(payload)
+                process.stdin.close()
+                data = bytearray()
+                with selectors.DefaultSelector() as readable:
+                    readable.register(process.stdout, selectors.EVENT_READ)
+                    while True:
+                        remaining = deadline - monotonic()
+                        _require(remaining > 0 and readable.select(remaining))
+                        chunk = os.read(process.stdout.fileno(), min(65536, self.MAX_OUTPUT + 1 - len(data)))
+                        if not chunk:
+                            break
+                        data.extend(chunk)
+                        _require(len(data) <= self.MAX_OUTPUT)
+                _require(process.wait(timeout=max(0, deadline - monotonic())) == 0)
+                finished = True
+                return bytes(data)
+            finally:
+                if not finished:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+    def request(self, method, path, body=None):
+        _require(isinstance(path, str) and len(path) <= 512)
+        _require((method == "GET" and body is None and self._allowed_get(path))
+                 or (method == "POST" and path == "/graphql" and self._allowed_threads(body)))
+        payload = json.dumps(dict(repository=self.repository, method=method, path=path, body=body),
+                             separators=(",", ":"), allow_nan=False).encode()
+        _require(len(payload) <= 4096 and self.path.resolve(strict=True) == self.path)
+        with os.fdopen(os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as executable:
+            info = os.fstat(executable.fileno())
+            _require(stat.S_ISREG(info.st_mode) and info.st_uid in (0, os.getuid())
+                     and info.st_mode & stat.S_IXUSR and not info.st_mode & 0o022
+                     and 0 < info.st_size <= 1_000_000
+                     and sha256(executable.read(1_000_001)).hexdigest() == self.pin)
+            executable.seek(0)
+            try:
+                result = _decode(self._run(executable.fileno(), payload))
+            except (subprocess.SubprocessError, RecursionError) as error:
+                raise ValueError("read broker failed") from error
+        _require(isinstance(result, dict) and set(result) == {"status", "data"}
+                 and type(result["status"]) is int)
+        data = result["data"]
+        if method == "GET" and result["status"] == 404:
+            _require(data is None or isinstance(data, dict))
+            raise _NotFound()
+        _require(result["status"] == 200 and isinstance(data, (dict, list)))
+        if path.startswith("/users/"):
+            _require(isinstance(data, dict) and data["type"] == "Bot"
+                     and data["login"] == path.removeprefix("/users/").removesuffix("%5Bbot%5D") + "[bot]"
+                     and _id(data["id"]))
+        return data
+
+
 class GitHubIntegration:
     def __init__(self, policy, *, get=None):
         self.last_reason = None
@@ -102,7 +227,11 @@ class GitHubIntegration:
                      and all(name.strip() and _id(ident) for name, ident in mapping.items()))
         comments = p.get("comment_reviewers", [])
         _require(isinstance(comments, list) and set(comments) <= p["reviewers"].keys())
-        self.get = get if get is not None else lambda path: _read(path, p["credential"])
+        self.reader = _ReadBroker(p) if "reader_sha256" in p else None
+        _require(get is None or self.reader is None)
+        self.get = (lambda path: self.reader.request("GET", path)) if self.reader else (
+            get if get is not None else lambda path: _read(path, p["credential"])
+        )
         self.root = "/repos/" + p["repository"]
         self.branch = self.root + "/branches/" + p["branch"]
 

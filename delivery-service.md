@@ -271,3 +271,25 @@ It grants no authority and supplies no proof of deployment.
   credentials. Check for competing open work before enrolling any route.
   This flow cannot adopt an arbitrary open branch, replace it, approve
   human evidence, promote, spend money or deploy.
+
+## Restricted repository reader
+
+An operator can set `github.credential` to a private executable and
+`github.reader_sha256` to its lowercase SHA-256. The optional transport
+verifies and runs the same open file with an empty environment. Keep its
+credential outside the worker and supervisor files. Pin a separate executable
+for each repository and restrict the credential service to evidence reads.
+The executable receives a JSON object with exactly `repository`, `method`,
+`path` and `body` on standard input. Return a JSON object containing exactly
+`status` and `data`. Return the complete native object or list on success
+with HTTP 200. A real missing resource can return HTTP 404 for REST.
+Reject pagination, redirects, unexpected resources, permission failures and
+incomplete responses. Failures must never cause fallback to a write identity.
+
+Only fixed repository, branch, commit, check, pull request, ref and bot
+identity reads are supported. The sole allowed POST is the literal
+review-thread query from the stage adapter with bound repository variables
+and a positive PR number. Check the same restrictions inside the executable,
+including the exact bot logins. Reject all other requests before transport.
+Use a separate restricted policy reader for the complete ruleset bypass list.
+The reviewer and publisher remain separate from both read capabilities.

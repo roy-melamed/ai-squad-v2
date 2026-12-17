@@ -108,8 +108,9 @@ class ProtectedStage:
         _require(approval["state"] == "APPROVED")
         git._checks(head, now, pre_merge=True)
         owner, name = p["repository"].split("/")
-        response = self.request("POST", "/graphql", p["credential"],
-                                dict(query=_THREADS, variables=dict(owner=owner, name=name, number=number)))
+        query = dict(query=_THREADS, variables=dict(owner=owner, name=name, number=number))
+        response = (git.reader.request("POST", "/graphql", query) if git.reader is not None
+                    else self.request("POST", "/graphql", p["credential"], query))
         _require(not response.get("errors"))
         project = response["data"]["repository"]
         current = project["pullRequest"]
