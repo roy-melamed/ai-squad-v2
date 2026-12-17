@@ -13,7 +13,7 @@ from .live_ledger import Ledger
 
 _TERMINAL = ("pass", "fail", "refused")
 _WORK = ("assess", "repair", "review", "test")
-_LOCAL = ("freeze", "input", "decision", "investigation", "policy-hold")
+_LOCAL = ("freeze", "input", "decision", "investigation", "policy-hold", "check-failure")
 _ACTIONS = (*_WORK, "provision", "retire", "project", "stage", "publish", "attest")
 
 
@@ -60,6 +60,7 @@ def _config(config, ledger):
     diagnostics = config.get("diagnostics", [])
     if (not all(_text(config.get(key)) for key in fields)
             or not all(_integer(config.get(key)) for key in limits)
+            or type(config.get("repair_failed_checks", False)) is not bool
             or type(config.get("require_manifest", False)) is not bool
             or not isinstance(diagnostics, list) or not all(_text(key) for key in diagnostics)
             or len(set(diagnostics)) != len(diagnostics)
@@ -109,6 +110,16 @@ def _binding(value, config, phase, excluded):
 
 def _terminal(receipt):
     return receipt is not None and receipt["status"] in _TERMINAL
+
+
+def _denied(job, receipt):
+    return (job["action"] in ("repair", "provision") and job["packet"].get("failed_check")
+            and _matches(receipt, {"status": "refused", "native_id": "local-denial/" + job["id"],
+                                   "evidence": "supervisor/withheld-before-dispatch/" + job["id"]}))
+
+
+class BeforeDispatchDenied(Exception):
+    """The trusted supervisor denied a reservation before invoking any worker."""
 
 
 class _Cycle:
@@ -162,9 +173,9 @@ class _Cycle:
         self.jobs[job["id"]] = (job, None)
         return True
 
-    def _observe(self, job, receipt):
+    def _observe(self, job, receipt, *, local=False):
         action, packet = job["action"], job["packet"]
-        if not isinstance(receipt, dict):
+        if not isinstance(receipt, dict) or (not local and _denied(job, receipt)):
             return False
         if receipt.get("status") == "pass":
             if action == "stage" and not _matches(receipt, {"verified": True, "protected": True,
@@ -205,9 +216,32 @@ class _Cycle:
             return
         if not self._record(job):
             return
+        try:
+            if job["packet"].get("failed_check"):
+                if not preflight or not preflight():
+                    raise BeforeDispatchDenied()
+            receipt = invoke(deepcopy(job))
+        except BeforeDispatchDenied:
+            if job["action"] not in ("provision", "repair") or not job["packet"].get("failed_check"):
+                raise
+            # Record the supervisor's own refusal. No worker acknowledgment
+            # or external result is asserted and the reservation cannot replay.
+            receipt = dict(job, status="refused", native_id="local-denial/" + job["id"],
+                           evidence="supervisor/withheld-before-dispatch/" + job["id"])
+            if job["action"] == "repair":
+                binding = job["packet"]["binding"]
+                receipt.update(session=binding["session"], lease=binding["lease"])
+            if not self._observe(job, receipt, local=True):
+                raise RuntimeError("unrecorded supervisor refusal")
+            self._hold({"id": job["outcome"]}, "check changed after reservation")
+            return
+        except Exception:
+            self.report["sent"].append(job["id"])
+            self.report["errors"].append(job["id"] + ": uncertain " + job["action"])
+            self._hold({"id": job["outcome"]}, job["action"] + " receipt unresolved")
+            return
         self.report["sent"].append(job["id"])
         try:
-            receipt = invoke(deepcopy(job))
             if not self._observe(job, receipt):
                 self._hold({"id": job["outcome"]}, job["action"] + " receipt unresolved")
         except Exception:
@@ -246,7 +280,7 @@ class _Cycle:
             if action == "provision" and not _terminal(receipt):
                 unresolved += 1
             binding = job["packet"].get("binding") or (receipt or {}).get("binding")
-            if binding:
+            if binding and not _denied(job, receipt):
                 leases.add(binding["lease"])
                 if action == "retire" and receipt and receipt["status"] == "pass":
                     retired.add(binding["lease"])
@@ -354,7 +388,9 @@ class _Cycle:
         cancelled = self._cancelled(item) if action == "provision" else set()
         for job, receipt in self._records(item, action):
             packet = job["packet"]
-            if job["id"] in cancelled:
+            # A cancelled correction consumes its provision opportunity.
+            # Oscillating check evidence must never mint a new reservation.
+            if job["id"] in cancelled and not packet.get("failed_check"):
                 continue
             if (packet["input_revision"], packet["phase"], packet["attempt"]) == (
                 item["revision"], phase, attempt,
@@ -362,7 +398,8 @@ class _Cycle:
                 return job, receipt
         return None, None
 
-    def _start_work(self, item, phase, attempt, candidate, excluded, references, integration, revisions, review):
+    def _start_work(self, item, phase, attempt, candidate, excluded, references, integration, revisions, review,
+                    failed=None):
         provision, found = self._phase_record(item, "provision", phase, attempt)
         if provision:
             if not _terminal(found):
@@ -398,6 +435,8 @@ class _Cycle:
             "expected": item["expected"], "references": references,
             "exclude_revisions": revisions, "integration": integration,
         }
+        if phase == "repair" and failed:
+            packet["failed_check"] = failed[2]
         if phase == "test":
             prior = [j for j, _ in self._records(item, "provision")
                      if j["packet"]["phase"] == phase and j["packet"]["attempt"] == attempt
@@ -417,6 +456,18 @@ class _Cycle:
             def preflight():
                 nonlocal changed
                 changed = not source.current(item["id"], existing)
+                return not changed
+        if phase == "repair" and failed:
+            previous = preflight
+
+            def preflight():
+                nonlocal changed
+                try:
+                    changed = ((previous is not None and not previous())
+                               or self.checks.stage.failed_checks(failed[0]) != failed[1])
+                except Exception:
+                    # No verified input. Retire an unused lease as for a stale result.
+                    changed = True
                 return not changed
         if phase == "test":
             def preflight():
@@ -441,13 +492,16 @@ class _Cycle:
                             binding=binding)
             self._effect(job, lambda reserved: self.worker.send(reserved, reserved["packet"]),
                          preflight=preflight)
-        if changed:
+        observed = self.jobs.get(job["id"], (None, None))[1] or {}
+        if changed or _denied(job, observed):
             # A provisioned worker whose input changed has no work receipt.
             # Retire that exact unused lease without dispatching a replacement.
             if provision is not None:
                 unused = dict(provision, worker=binding["worker"],
                               packet=dict(provision["packet"], binding=binding))
                 self._retirement(item, unused, True)
+            if phase == "repair" and failed:
+                return "failed check requires reconciliation"
             if phase == "test":
                 return "current CI and protected integration"
             return "existing change requires reconciliation"
@@ -541,6 +595,18 @@ class _Cycle:
                     # The original grant owns its cleanup authority.
                     continue
                 original = {**item, "revision": packet["input_revision"], "criterion": job["criterion"]}
+                if _denied(job, receipt):
+                    # A discovered worker never received work and owns no
+                    # provision here. Only release a lease we actually acquired.
+                    binding = packet["binding"]
+                    provisions = [prior for prior, result in records
+                                  if prior["action"] == "provision" and result
+                                  and result.get("binding") == binding]
+                    if not provisions:
+                        continue
+                    provision, = provisions
+                    job = dict(provision, worker=binding["worker"],
+                               packet=dict(provision["packet"], binding=binding))
                 if self._retirement(original, job, run):
                     return True
             if action == "provision" and stale and receipt["status"] == "pass":
@@ -584,6 +650,26 @@ class _Cycle:
                 view = self._view(item, "investigation", reason, candidate=job["revision"])
                 return {**view, **self._investigation(original, job, reason)}
         return None
+
+    def _failed_check(self, item, action, published):
+        ident = action["id"]
+        marker = self._job(item, "check-failure", action["revision"], "local", ident, stage_job=action)
+        previous = self.jobs.get(marker["id"])
+        if previous:
+            marker["packet"]["proof"] = previous[0]["packet"]["proof"]
+            if previous != (marker, None):
+                raise ValueError("inconsistent failure record")
+            return marker
+        proof = self.checks.stage.failed_checks(action)
+        if not proof:
+            return None
+        if (proof["head"] != action["revision"] or proof["base"] != item["revision"]
+                or proof["url"] != published["evidence"] or self.checks.stage.failed_checks(action) != proof):
+            raise ValueError("changed required check failure")
+        marker["packet"]["proof"] = proof
+        if not self._record(marker):
+            raise ValueError("unconfirmed CI failure record")
+        return marker
 
     def _evaluation(self, item, run):
         view = lambda state, action, **fields: self._view(item, state, action, **fields)
@@ -631,7 +717,7 @@ class _Cycle:
         producers = set()
         verifiers = set()
         phase, attempt, last, review = "assess", 0, None, None
-        published = None
+        published = failed = None
         source = getattr(self.checks, "existing", None)
         existing = source.candidate(item["id"]) if source is not None else None
         if existing is not None:
@@ -648,6 +734,22 @@ class _Cycle:
             if phase == "test":
                 if getattr(self.checks, "stage", None) is not None:
                     action = self._job(item, "stage", candidate, "integration", review["id"], review=review)
+                    # A reserved merge, including a lost response, can only be reconciled.
+                    if (published and action["id"] not in self.jobs
+                            and self.config.get("repair_failed_checks", False)):
+                        record = self._failed_check(item, action, published)
+                        if record:
+                            if attempt >= self.config["max_repairs"]:
+                                reason = "bounded correction exhausted"
+                                return {**view("investigation", reason, candidate=candidate, last=last),
+                                        **self._investigation(item, record, reason)}
+                            proof = record["packet"]["proof"]
+                            failed = action, proof, record["id"]
+                            last = "check-failure/" + record["id"] + "/" + _key(proof)
+                            references.append(last)
+                            phase, attempt = "repair", attempt + 1
+                            candidate, published = item["revision"], None
+                            continue
                     if not self._external(item, action, run):
                         waiting = ("protected stage readback" if action["id"] in self.jobs else
                                    "await independent approval and current protected checks")
@@ -663,13 +765,15 @@ class _Cycle:
             job, receipt = self._phase_record(item, phase, phase, attempt)
             if job is None:
                 provision, proof = self._phase_record(item, "provision", phase, attempt)
+                if failed and provision and provision["id"] in self._cancelled(item):
+                    return view("held", "failed check requires reconciliation", candidate=candidate, last=last)
                 if provision and (not _terminal(proof) or proof["status"] != "pass"):
                     return view("held", "provision readback", candidate=candidate, last=last)
                 if run:
                     reason = self._start_work(
                         item, phase, attempt, candidate,
                         verifiers if phase == "repair" else authors if phase == "review" else producers,
-                        references, integration, revisions, review,
+                        references, integration, revisions, review, failed,
                     )
                     if reason:
                         self._hold(item, reason)
@@ -719,6 +823,7 @@ class _Cycle:
                 # review, reviewers never repair and neither may independently test.
                 continue
             if phase == "repair":
+                failed = None
                 candidate = receipt["candidate"]
                 revisions.append(candidate)
                 if getattr(self.checks, "publish", None) is not None:

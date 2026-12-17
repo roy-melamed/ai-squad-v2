@@ -326,3 +326,25 @@ assignment cannot be treated as an unused provision.
 An unchanged candidate can request acceptance using its matching successful
 assessment and confirmed retirement. This excludes diagnostics and outcomes
 that went through repair, review or integration.
+
+### Recovering from failed required checks
+
+Set `engine.repair_failed_checks` to `true` only with a verified publisher,
+reviewer and protected stage adapter. The default is off. This setting
+requires a reviewed binding and a new handover decision. Include enough
+repair capacity and a worker profile that accepts the next attempt.
+A new publication requires the usual privacy scan and a fresh review.
+
+A required check can fail after an independent review has passed. Before
+reserving a merge on a published repair, the supervisor verifies the open PR,
+publisher, source commit, protected base, review and complete required check
+set. A completed failure from the configured check provider is evidence for
+another bounded repair. Missing approvals, pending checks, cancelled runs and
+unknown results never supply that evidence. An uncertain merge stays in readback.
+
+The journal keeps the failed check identities for replay. Before provisioning
+and sending the correction, match the current failure against that record.
+A changed result calls for reconciliation. Start the correction from the
+unchanged protected base and retain the rejected candidate in the exclusion
+list. The existing repair limit applies. Exhaustion opens an investigation.
+A previous approval cannot carry over to the new head.

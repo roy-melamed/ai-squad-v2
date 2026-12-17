@@ -28,7 +28,7 @@ class ReaderTests(TestCase):
                            branch="stage", reviewers={"reviewer": 4}, checks={"ci": 5})
 
     def script(self, code, policy=None):
-        code = f"#!{sys.executable} -I\nimport json, os, sys, time\n" + code
+        code = f"#!{sys.executable} -I\nimport json, os, sys, time\nrequest = json.load(sys.stdin)\n" + code
         self.executable.write_text(code)
         self.executable.chmod(0o700)
         return GitHubIntegration(dict(policy or self.policy, credential=str(self.executable),
@@ -36,7 +36,6 @@ class ReaderTests(TestCase):
 
     def test_allowlisted_requests_are_exact_and_secret_free(self):
         git = self.script("""
-request = json.load(sys.stdin)
 assert set(request) == {"repository", "method", "path", "body"}
 assert request["repository"] == "org/repo"
 assert os.getcwd() == "/" and len(sys.argv) == 1 and "GITHUB_TOKEN" not in os.environ
@@ -123,7 +122,6 @@ print(json.dumps({"status": 200, "data": request}))
         self.addCleanup(fixture.doCleanups)
         discussion = dict(data=dict(repository=dict(databaseId=3, pullRequest=fixture.decision)))
         git = self.script(f"""
-request = json.load(sys.stdin)
 if request["method"] == "POST":
     assert request["path"] == "/graphql"
     assert request["body"] == {dict(query=_THREADS, variables=dict(owner="org", name="repo", number=17))!r}
@@ -135,7 +133,7 @@ print(json.dumps(dict(status=200, data=data)))
         # Scope derives the exact query number from the supplied native review.
         number = int(stage_fixture.data.PULL.rsplit("/", 1)[-1])
         if number != 17:
-            updated = self.executable.read_text().split("\n", 2)[2].replace("'number': 17", f"'number': {number}")
+            updated = self.executable.read_text().split("\n", 3)[3].replace("'number': 17", f"'number': {number}")
             git = self.script(updated, fixture.f.policy)
         stage = ProtectedStage(git, fixture.f.config, fixture.policy, lambda _: True,
                                request=mock.Mock(side_effect=AssertionError("legacy transport selected")))

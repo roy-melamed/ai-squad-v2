@@ -92,6 +92,44 @@ class ProtectedStage:
             return pin["ref"], pin["author"]
         return self.policy["routes"][job["outcome"]]["prefix"] + job["revision"], self.policy["author"]
 
+    def failed_checks(self, job):
+        """Only definitive failures on the publisher's own, still-open PR qualify."""
+        from .adoption import verify
+        from .integration import _time
+        _, review, route, context = self._scope(job)
+        principal, head, base, _, number, ident, pull = context
+        git = self.github
+        author = self.policy["author"]
+        pin = dict(base=base, head=head, ref=route["prefix"] + head, number=number,
+                   author=author, principal=principal, criterion=job["criterion"])
+        url = verify(git, pin)
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        minimum, protection = git._stage(base)
+        _require(minimum >= 1 and review.get("attested") is True and
+                 git._reviews(pull, review, ident, principal, author, minimum, now)["state"] == "APPROVED")
+        result = git.get(f"{git.root}/commits/{head}/check-runs?filter=latest&per_page=100")
+        rows = result["check_runs"]
+        _require(isinstance(rows, list) and type(result["total_count"]) is int
+                 and result["total_count"] == len(rows) <= 100)
+        required = git.policy["checks"]
+        checks = {}
+        for row in rows:
+            name = row["name"]
+            if name not in required:
+                continue
+            _require(name not in checks and row["head_sha"] == head
+                     and _id(row["app"]["id"]) == required[name])
+            if row["status"] != "completed" or row["conclusion"] not in ("success", "failure"):
+                return None
+            _require(_time(row["completed_at"]) <= now)
+            checks[name] = dict(id=_id(row["id"]), app=required[name], result=row["conclusion"])
+        _require(len({x["id"] for x in checks.values()}) == len(checks))
+        if checks.keys() != required.keys() or not any(x["result"] == "failure" for x in checks.values()):
+            return None
+        _require(verify(git, pin) == url)
+        self._approval(number, head, base, minimum, protection)
+        return dict(head=head, base=base, url=url, checks=checks)
+
     def _open(self, job):
         _, review, route, context = self._scope(job)
         principal, head, base, _, number, ident, pull = context
@@ -119,6 +157,12 @@ class ProtectedStage:
         approval = git._reviews(pull, review, ident, principal, author, minimum, now)
         _require(approval["state"] == "APPROVED")
         git._checks(head, now, pre_merge=True)
+        self._approval(number, head, base, minimum, protection)
+        return pull
+
+    def _approval(self, number, head, base, minimum, protection):
+        git = self.github
+        p = git.policy
         owner, name = p["repository"].split("/")
         query = dict(query=_THREADS, variables=dict(owner=owner, name=name, number=number))
         response = (git.reader.request("POST", "/graphql", query) if git.reader is not None
@@ -134,7 +178,6 @@ class ProtectedStage:
                  and isinstance(threads["nodes"], list)
                  and all(row["isResolved"] is True for row in threads["nodes"])
                  and git._stage(base) == (minimum, protection))
-        return pull
 
     def _strict_base(self, base):
         git = self.github

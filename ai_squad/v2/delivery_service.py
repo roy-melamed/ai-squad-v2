@@ -136,6 +136,8 @@ def _verification(state, binding):
             and engine["approval"] == binding["prd"]["sha256"]
             and engine["capacity"] == binding["worker"]["capacity"]
             and set(binding["holds"]) == set(jira["holds"]), "crossed delivery binding")
+    if engine.get("repair_failed_checks"):
+        require({"publication", "review_app", "stage"} <= binding.keys(), "missing CI correction adapters")
     if "adoptions" in binding:
         from .existing import validate
         validate(binding)
@@ -314,7 +316,25 @@ class _Preview(delivery._Cycle):
         if "adoptions" in binding:
             checks = SimpleNamespace(existing=ExistingChanges(GitHubIntegration(binding["github"]),
                                                              binding["adoptions"]))
+        if binding["engine"].get("repair_failed_checks") and rows:
+            from .stage import ProtectedStage
+            github = GitHubIntegration(binding["github"])
+            stage = ProtectedStage(github, binding["engine"], binding["stage"], lambda _: False,
+                                   adoptions=binding.get("adoptions"))
+            checks = checks or SimpleNamespace()
+            # Reconstruct only settled publication and review history. The
+            # comparison must never request a write token or submit a review.
+            checks.publish = checks.attest = self
+            checks.stage = SimpleNamespace(failed_checks=stage.failed_checks, readback=self.readback,
+                                           ready=stage.ready)
+            checks.integration = github.integration
         super().__init__(binding["engine"], self, self, self, checks, observed_at, report)
+
+    def _external(self, item, action, run):
+        if action["action"] == "stage" and action["id"] not in self.jobs:
+            return super()._external(item, action, run)
+        require(action["id"] in self.jobs, "new external operation needs separate comparison")
+        return super()._external(item, action, False)
 
     def reserve(self, job):
         # _Cycle._record keeps freeze and decision entries in the in-memory job map.
@@ -351,8 +371,15 @@ class _Preview(delivery._Cycle):
 
     def _effect(self, job, invoke, *, preflight=None):
         if job["id"] not in self.jobs:
+            if job["action"] == "stage":
+                if preflight is None or preflight():
+                    self._intent(job, "reserve")
+                    self._record(job)
+                return
             if preflight is not None:
-                require(job["action"] == "provision" and job["packet"]["phase"] == "review"
+                require(job["action"] == "provision" and (job["packet"]["phase"] == "review"
+                        or (self.config.get("repair_failed_checks")
+                            and job["packet"]["phase"] in ("repair", "test")))
                         and preflight(), "cannot preview an unverified candidate")
             self._intent(job, "reserve")
 
@@ -495,6 +522,42 @@ class _Checks:
         self.admitted = {item["id"]: item for item in snapshot["outcomes"]}
         return dict(self.fence(), verified=True, writer=True)
 
+    def failure_current(self, job):
+        """Recheck the durable failure after reservation at the worker boundary."""
+        packet = job["packet"]
+        # Derive the obligation from ordered durable history. A failed
+        # correction appends a verdict but cannot erase the original failure.
+        rows = {j["id"]: (j, r) for j, r in self.ledger.rows()}
+        required = None
+        for prior, result in rows.values():
+            if prior["id"] == job["id"]:
+                break
+            if (prior["outcome"] != job["outcome"] or prior["criterion"] != job["criterion"]
+                    or prior["packet"]["generation"] != packet["generation"]
+                    or prior["packet"]["input_revision"] != packet["input_revision"]):
+                continue
+            if prior["action"] == "check-failure":
+                required = prior["id"]
+            elif prior["action"] == "repair" and result and result["status"] == "pass":
+                required = None
+        else:
+            return False
+        if required is None:
+            return "failed_check" not in packet
+        if packet.get("failed_check") != required or not self.binding["engine"].get("repair_failed_checks"):
+            return False
+        marker, receipt = rows[required]
+        action = marker["packet"]["stage_job"]
+        proof = marker["packet"]["proof"]
+        reference = "check-failure/" + marker["id"] + "/" + delivery._key(proof)
+        return (marker["action"] == "check-failure" and receipt is None
+                and all(marker[k] == action[k] == job[k] for k in ("project", "outcome", "criterion"))
+                and all(marker["packet"][k] == action["packet"][k] == packet[k]
+                        for k in ("generation", "repository", "input_revision"))
+                and action["id"] not in rows and packet["references"].count(reference) == 1
+                and marker["revision"] == proof["head"] == action["revision"]
+                and proof["base"] == job["revision"] and self.stage.failed_checks(action) == proof)
+
     def proof_current(self, job):
         """Reconstruct from durable receipts, even during split write recovery."""
         packet = job["packet"]
@@ -542,13 +605,22 @@ class _Workers(EphemeralWorker):
     def available(self, *args):
         return self.room() and super().available(*args)
 
+    def _before(self, job):
+        try:
+            require(job["action"] != "provision" or self.room(), "no capacity")
+            require(self.permitted(job), "worker authorization revoked")
+        except Exception as error:
+            if job["packet"].get("failed_check"):
+                raise delivery.BeforeDispatchDenied() from error
+            raise
+
     def provision(self, job):
-        require(self.room() and self.permitted(job), "provision revoked")
+        self._before(job)
         self.started = True
         return super().provision(job)
 
     def send(self, job, packet):
-        require(self.permitted(job), "send revoked")
+        self._before(job)
         return super().send(job, packet)
 
     def retire(self, job):
@@ -590,9 +662,13 @@ def _scan(registry, document, project, slots):
             if (job["action"] in ("provision", "test") and job["packet"]["phase"] == "test"
                     and not checks.proof_current(job)):
                 return False
+            if (job["action"] in ("provision", "repair") and job["packet"]["phase"] == "repair"
+                    and not checks.failure_current(job)):
+                return False
+            # Remote checks can outlive a tracker revision or a new hold.
             item, _, _, valid = tracker._issue(key)
             return (valid and item["authorized"] and not item["held"] and item["dependencies_ready"]
-                    and item == checks.admitted.get(key) and fence() == grant)
+                    and item == checks.admitted.get(key) and key not in intake_holds() and fence() == grant)
 
         def room():
             if not slots or worker.started:
