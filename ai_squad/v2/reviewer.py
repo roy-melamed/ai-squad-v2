@@ -37,7 +37,7 @@ def _sign(path):
     return key["app"], (msg + b"." + _b64(signature)).decode("ascii")
 
 
-def identify(path, request=_token_request):
+def identify(path, request=_token_request, *, publisher=False):
     """Verify the App and installation before minting any installation token."""
     ident, jwt = _sign(path)
     app = request("GET", "/app", jwt)
@@ -47,6 +47,8 @@ def identify(path, request=_token_request):
     _require(len(installations) == 1)
     installation = installations[0]
     permissions = {"pull_requests": "write", "metadata": "read"}
+    if publisher:
+        permissions["contents"] = "write"
     _require(installation["repository_selection"] == "selected" and installation["suspended_at"] is None
              and _id(installation["app_id"]) == ident and installation["app_slug"] == app["slug"]
              and app["permissions"] == permissions == installation["permissions"]
@@ -55,23 +57,30 @@ def identify(path, request=_token_request):
                 slug=app["slug"]), jwt
 
 
-def _credential(policy, github, reviewer):
-    app, jwt = identify(policy["key"])
+def app_token(policy, github, actor, *, publisher=False, request=_token_request):
+    app, jwt = identify(policy["key"], request, publisher=publisher)
     _require(app == policy["identity"])
     login = app["slug"] + "[bot]"
     bot = github.get("/users/" + app["slug"] + "%5Bbot%5D")
-    _require(bot["login"] == login and bot["type"] == "Bot" and _id(bot["id"]) == reviewer)
-    grant = _token_request("POST", f'/app/installations/{app["installation"]}/access_tokens', jwt,
-                           {"repository_ids": [github.policy["repository_id"]],
-                            "permissions": {"pull_requests": "write"}}, success=201)
-    _require(grant["permissions"] == {"metadata": "read", "pull_requests": "write"})
+    _require(bot["login"] == login and bot["type"] == "Bot" and _id(bot["id"]) == actor)
+    permissions = {"pull_requests": "write"}
+    if publisher:
+        permissions["contents"] = "write"
+    grant = request("POST", f'/app/installations/{app["installation"]}/access_tokens', jwt,
+                    {"repository_ids": [github.policy["repository_id"]], "permissions": permissions}, success=201)
+    _require(grant["permissions"] == {"metadata": "read", **permissions})
+    repos = request("GET", "/installation/repositories?per_page=100", grant["token"])
+    _require(repos["total_count"] == len(repos["repositories"]) == 1)
+    repo = repos["repositories"][0]
+    _require(repo["id"] == github.policy["repository_id"] and repo["full_name"] == github.policy["repository"]
+             and repo["owner"]["id"] == app["owner"])
     return grant["token"]
 
 
 class ReviewSubmission:
     """Bind a previously verified, independent worker PASS to one exact PR head."""
 
-    def __init__(self, github, engine, policy, permitted, *, credential=_credential, request=_token_request):
+    def __init__(self, github, engine, policy, permitted, *, credential=app_token, request=_token_request):
         self.github, self.engine, self.policy = github, engine, policy
         self.permitted, self.credential, self.request = permitted, credential, request
         _require(set(policy) == {"key", "identity", "principal", "author"}

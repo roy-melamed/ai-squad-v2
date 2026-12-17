@@ -15,6 +15,7 @@ class Gates(unittest.TestCase):
         f.setUp()
         self.f = f
         self.responses = f.responses
+        f.responses[data.RULES]["required_pull_request_reviews"]["dismiss_stale_reviews"] = True
         self.pr = f.responses[data.PULL]
         self.pr.update(merged=False, state="open", mergeable=True, mergeable_state="clean", draft=False)
         self.pr["head"]["ref"] = "work/fix-" + data.HEAD
@@ -79,6 +80,33 @@ class Gates(unittest.TestCase):
         for self.permitted, current in ((True, False), (False, True)):
             with self.assertRaises(ValueError):
                 self.stage.submit(self.job, lambda: current)
+        self.assertFalse(self.writes)
+
+    def test_stage_moved_during_final_authorization(self):
+        def change():
+            self.responses[data.BRANCH]["commit"]["sha"] = data.FROZEN
+            return True
+
+        self.assertTrue(self.stage.ready(self.job))
+        with self.assertRaises(ValueError):
+            self.stage.submit(self.job, change)
+        self.assertFalse(self.writes)
+
+    def test_stage_changed_on_server_after_last_read(self):
+        def server(method, path, credential, body):
+            if method == "POST":
+                return self.api(method, path, credential, body)
+            self.responses[data.BRANCH]["commit"]["sha"] = data.FROZEN
+            rules = self.responses[data.RULES]
+            head = self.responses[data.ROOT + "/git/commits/" + body["sha"]]
+            if rules["required_status_checks"]["strict"] and head["parents"][0]["sha"] != data.FROZEN:
+                raise PermissionError("behind protected base")
+            self.fail("unsafe merge attempted")
+
+        self.stage.request = server
+        with self.assertRaises(PermissionError):
+            self.stage.submit(self.job, lambda: True)
+        self.assertIsNone(self.stage.readback(self.job))
         self.assertFalse(self.writes)
 
     def test_no_comment_reviewer_or_default_branch(self):

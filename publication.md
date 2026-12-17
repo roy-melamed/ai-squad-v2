@@ -64,3 +64,30 @@ The returned evidence is the verified PR URL. Installation, identity setup,
 scanner qualification, live API interoperability and activation require
 separate verification. The tests use local temporary Git repositories,
 a scripted scanner and injected transports.
+
+### Dedicated publisher App
+
+Alternatively specify `app_identity` in the publication and stage policies.
+Both use the same pinned publisher credential path. The file holds numeric
+`app` and private `pem` fields and the publication digest pins its exact bytes.
+Verify the App ID, installation, owner and slug as for review. Its author is
+the verified bot's numeric user ID. This separate App must have only content
+and pull request write access plus metadata read. Verify one selected
+installation, a different App and actor from review and no protection bypass.
+The service mints a token for one repository and checks that scope before use.
+Keep both keys and the GitHub reader outside worker sandboxes.
+
+Before merging, the supervisor rechecks strict server-side protection after
+checking the tracker and grant. The GitHub merge call leases the reviewed head.
+The current stage must be its sole parent. With strict up-to-date checks,
+no rewinds and no bypass, a concurrent advance makes that head ineligible.
+An uncertain response stays reserved even after a rejection. Retest requires
+the exact two parents, tree, review and checks on the integrated commit.
+
+When review rejects a change, retain its findings and PR reference. The next
+bounded repair starts from the same authorized stage baseline in a fresh
+checkout. Configure `repair_jobs` in the command profile as a map from
+allowed reservation IDs to the corresponding source_repair records instead
+of one source_repair record. Only a matching record can run. The reviewer
+may use a fresh session to assess a corrected head. A changed stage after a
+failed frozen test needs a new authorized baseline before further publication.

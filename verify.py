@@ -28,6 +28,8 @@ REQUIRED = {
 
 
 DELIVERY_REQUIRED = {
+    "second_repair": "test_delivery_service.Supervisor.test_rejected_publication_repairs_again_from_pinned_base_and_retests_once",
+    "stage_protection": "test_stage.Gates.test_stage_moved_during_final_authorization",
     "successor": "test_delivery_service.Supervisor.test_successor_runs_normal_full_outcome_after_retired_diagnostic",
     "stage_merge_recovery": "test_stage.Restart.test_merge_response_lost_readback_only_then_single_retest",
     "independent_review_app": "test_review_app.App.test_publication_review_and_integration_replay",

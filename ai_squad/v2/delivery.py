@@ -571,6 +571,7 @@ class _Cycle:
         candidate = item["revision"]
         revisions = [candidate]
         references = []
+        authors = set()
         producers = set()
         verifiers = set()
         phase, attempt, last, review = "assess", 0, None, None
@@ -597,7 +598,8 @@ class _Cycle:
                     return view("held", "provision readback", candidate=candidate, last=last)
                 if run:
                     reason = self._start_work(
-                        item, phase, attempt, candidate, verifiers if phase == "repair" else producers,
+                        item, phase, attempt, candidate,
+                        verifiers if phase == "repair" else authors if phase == "review" else producers,
                         references, integration, revisions, review,
                     )
                     if reason:
@@ -623,6 +625,8 @@ class _Cycle:
                         **self._investigation(item, job, reason)}
             references = [*references, last]
             principal = job["packet"]["binding"]["principal"]
+            if phase == "repair":
+                authors.add(principal)
             if phase != "assess":
                 producers.add(principal)
             if phase in ("review", "test"):
@@ -632,10 +636,18 @@ class _Cycle:
                     reason = "bounded correction exhausted"
                     return {**view("investigation", reason, candidate=candidate, last=last),
                             **self._investigation(item, job, reason)}
+                if phase == "test" and getattr(self.checks, "stage", None) is not None:
+                    reason = "frozen retest failed, reconcile new protected baseline"
+                    return {**view("investigation", reason, candidate=candidate, last=last),
+                            **self._investigation(item, job, reason)}
+                if phase == "review" and getattr(self.checks, "publish", None) is not None:
+                    # Never build on a rejected tree. Retain its verdict and PR as
+                    # references, and exclude previously packaged revisions.
+                    candidate, published = item["revision"], None
                 attempt += 1
                 phase = "repair"
-                # Repair can use the implementer again. Independent review and test
-                # exclude every prior producer regardless of its worker label.
+                # A fresh session may re-review a corrected head. Authors never
+                # review, reviewers never repair and neither may independently test.
                 continue
             if phase == "repair":
                 candidate = receipt["candidate"]

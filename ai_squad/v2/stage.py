@@ -4,7 +4,8 @@ from datetime import datetime, timezone
 from http.client import HTTPException
 import re
 
-from .integration import _id, _request, _require, _sha
+from .integration import _NotFound, _id, _request, _require, _sha, _token_request
+from .reviewer import app_token
 
 
 _THREADS = """query($owner:String!, $name:String!, $number:Int!) {
@@ -26,7 +27,8 @@ class ProtectedStage:
         self.policy, self.permitted, self.request = deepcopy(policy), permitted, request
         p = github.policy
         _require(p["branch"] == "stage" and not p.get("comment_reviewers")
-                 and set(policy) == {"author", "credential", "routes"}
+                 and set(policy) in ({"author", "credential", "routes"},
+                                     {"author", "credential", "routes", "app_identity"})
                  and _id(policy["author"]) not in p["reviewers"].values()
                  and isinstance(policy["routes"], dict) and policy["routes"])
         for key, route in policy["routes"].items():
@@ -91,17 +93,47 @@ class ProtectedStage:
                  and git._stage(base) == (minimum, protection))
         return pull
 
+    def _strict_base(self, base):
+        git = self.github
+        try:
+            classic = git.get(git.branch + "/protection")
+        except _NotFound:
+            rows = git.get(git.root + "/rules/branches/stage")
+            ids = {_id(r["ruleset_id"]) for r in rows}
+            _require(ids)
+            for ident in ids:
+                rule = git.get(f"{git.root}/rulesets/{ident}")
+                _require(rule["enforcement"] == "active" and rule["bypass_actors"] == [])
+        else:
+            _require(classic["enforce_admins"]["enabled"] is True
+                     and classic["required_status_checks"]["strict"] is True
+                     and classic["allow_force_pushes"]["enabled"] is False
+                     and classic["required_pull_request_reviews"]["dismiss_stale_reviews"] is True)
+        _require(git._stage(base)[0] >= 1)
+        _require(git.get(git.branch)["commit"]["sha"] == base)
+
     def ready(self, job):
         try:
-            return bool(self._open(job))
+            self._open(job)
+            self._strict_base(job["packet"]["input_revision"])
+            return True
         except (ValueError, OSError, AttributeError, TypeError, LookupError, HTTPException):
             return False
 
     def submit(self, job, current):
         pull = self._open(job)
+        git, base = self.github, job["packet"]["input_revision"]
+        request, credential = self.request, self.policy["credential"]
+        if "app_identity" in self.policy:
+            app = dict(key=credential, identity=self.policy["app_identity"])
+            credential = app_token(app, git, self.policy["author"], publisher=True)
+            request = _token_request
         _require(current() is True and self.permitted(job) is True)
-        self.request("PUT", pull + "/merge", self.policy["credential"],
-                     dict(sha=job["revision"], merge_method="merge"))
+        # GitHub leases the head. Strict required checks enforce ancestry
+        # server-side. With a single direct child and no bypass or rewinds,
+        # no newer stage can be a proper ancestor of the leased head.
+        self._strict_base(base)
+        request("PUT", pull + "/merge", credential, dict(sha=job["revision"], merge_method="merge"))
         # A successful HTTP response is never sufficient for test dispatch.
         return self.readback(job)
 

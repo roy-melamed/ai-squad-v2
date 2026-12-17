@@ -456,6 +456,12 @@ def main(path, digest):
                      and all(job[k] == initial[k] for k in ("criterion", "outcome", "revision")))
             _checkout(root, cfg["repository"], job["revision"], repair)
             source = None
+            if repair and "repair_jobs" in cfg:
+                rules = cfg["repair_jobs"]
+                _require("source_repair" not in cfg and isinstance(rules, dict)
+                         and job["id"] in rules and all(isinstance(k, str) and re.fullmatch("[a-f0-9]{64}", k)
+                                                        for k in rules))
+                cfg = dict(cfg, source_repair=rules[job["id"]])
             if repair and "source_repair" in cfg:
                 rule = _source_scope(cfg, job, root)
                 before, _ = _inventory(root, rule)

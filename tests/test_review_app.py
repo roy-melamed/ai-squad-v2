@@ -5,7 +5,7 @@ from unittest.mock import patch
 import test_delivery as loop
 import test_stage
 import test_integration as data
-from ai_squad.v2.reviewer import ReviewSubmission, identify
+from ai_squad.v2.reviewer import ReviewSubmission, identify, app_token
 
 
 class App(unittest.TestCase):
@@ -24,6 +24,31 @@ class App(unittest.TestCase):
                                (install, dict(suspended_at="today")), (permissions, dict(contents="write"))):
                 with patch.dict(row, extra), self.assertRaises(ValueError):
                     identify("fixture", get)
+
+    def test_publisher_and_reviewer_have_distinct_permissions_and_repo_scope(self):
+        gates = test_stage.Gates()
+        gates.setUp()
+        gates.responses["/users/app%5Bbot%5D"] = dict(login="app[bot]", type="Bot", id=8)
+        policy = dict(key="fixture", identity=dict(owner=1, app=2, installation=3, slug="app"))
+        permissions = dict(metadata="read", contents="write", pull_requests="write")
+        app = dict(id=2, slug="app", owner=dict(id=1), events=[], permissions=permissions)
+        install = dict(id=3, account=dict(id=1), app_id=2, app_slug="app", events=[], permissions=permissions,
+                       repository_selection="selected", suspended_at=None)
+        repo = dict(id=3, owner=dict(id=1), full_name="org/repo")
+        def request(method, path, token, body=None, **kwargs):
+            if method == "POST":
+                self.assertEqual(body, dict(repository_ids=[3], permissions=dict(contents="write", pull_requests="write")))
+                return dict(permissions=permissions, token="scoped")
+            if path == "/installation/repositories?per_page=100":
+                return dict(total_count=1, repositories=[repo])
+            return app if path == "/app" else [install]
+
+        with patch("ai_squad.v2.reviewer._sign", return_value=(2, "fixture")):
+            self.assertEqual(app_token(policy, gates.git, 8, publisher=True, request=request), "scoped")
+            with self.assertRaises(ValueError):
+                app_token(policy, gates.git, 8, request=request)
+            with patch.dict(repo, {"id": 4}), self.assertRaises(ValueError):
+                app_token(policy, gates.git, 8, publisher=True, request=request)
 
     def test_publication_review_and_integration_replay(self):
         f, gates = loop.DeliveryTests(), test_stage.Gates()

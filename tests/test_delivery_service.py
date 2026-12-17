@@ -545,6 +545,50 @@ for line in sys.stdin:
         self.addCleanup(verifier.stop)
         return old, rows, path
 
+    def test_rejected_publication_repairs_again_from_pinned_base_and_retests_once(self):
+        self.binding["engine"]["max_repairs"] = 2
+        script = self.root / "worker"
+        code = script.read_text().replace("result.update(candidate=", """result.update(candidate='7'*40 if job['packet']['attempt']==1 else """)
+        code = code.replace("if action == 'review':", """if action == 'review' and job['packet']['attempt']==1:
+            result.update(status='fail', evidence='review/finding')
+        elif action == 'review':""")
+        script.write_text(code)
+        for p in self.binding["worker"]["profiles"]:
+            p["sha256"] = service.file_hash(script)
+        self.grant["binding"] = service.digest(self.binding)
+        write(self.registry, self.document)
+        self.prepare()
+        sent = []
+
+        class Publisher:
+            def ready(adapter, job):
+                return True
+
+            def submit(adapter, job, current):
+                if not current():
+                    raise ValueError("revoked")
+                sent.append(job)
+                return dict(job, status="pass", native_id=str(len(sent)), evidence="fixture/pr/" + str(len(sent)))
+
+        with patch.object(runner._Checks, "publish", Publisher(), create=True):
+            for _ in range(30):
+                result = self.run_mode()["reports"]["ABC"]
+                if result["states"]["ABC-1"] == "acceptance":
+                    break
+            self.assertEqual(result["states"]["ABC-1"], "acceptance")
+            self.assertEqual(self.run_mode()["reports"]["ABC"]["reservations"], 0)
+
+        self.assertEqual([row["revision"] for row in sent], ["7"*40, git_fixture.HEAD])
+        for row in sent:
+            self.assertEqual(row["packet"]["repair"]["revision"], git_fixture.BASE)
+        packet = sent[1]["packet"]["repair"]["packet"]
+        self.assertIn("7"*40, packet["exclude_revisions"])
+        self.assertIn("review/finding", packet["references"])
+        self.assertIn("fixture/pr/1", packet["references"])
+        rows = runner._rows(self.folder, "ABC")
+        self.assertEqual([r["status"] for j, r in rows if j["action"] == "review"], ["fail", "pass"])
+        self.assertEqual([j["revision"] for j, _ in rows if j["action"] == "test"], [git_fixture.FROZEN])
+
     def test_successor_runs_normal_full_outcome_after_retired_diagnostic(self):
         old, rows, _ = self.prepare_successor()
         old_posts = len(self.jira.posts)

@@ -17,6 +17,8 @@ from .command_worker import _checkout, _directory, _git
 from .dispatch import digest
 from .integration import _NotFound, _id, _require, _sha
 from .workers import _decode
+from .reviewer import app_token
+from .integration import _token_request
 
 
 _ERRORS = (ValueError, OSError, TypeError, AttributeError, LookupError, HTTPException,
@@ -75,7 +77,9 @@ class Publisher:
         self.permitted = permitted
         self.request = request if request is not None else self._request
         p = github.policy
-        _require(set(policy) == {"author", "credential", "credential_sha256", "checkouts", "scanner", "routes"}
+        fields = {"author", "credential", "credential_sha256", "checkouts", "scanner", "routes"}
+        self.token = None
+        _require(set(policy) in (fields, fields | {"app_identity"})
                  and p["branch"] == "stage" and not p.get("comment_reviewers")
                  and all(engine[k] == p[k] for k in ("project", "repository", "generation"))
                  and _id(policy["author"]) not in p["reviewers"].values()
@@ -99,6 +103,9 @@ class Publisher:
                      and len(set(route["paths"])) == len(route["paths"]))
 
     def _request(self, method, path, credential, body=None):
+        if "app_identity" in self.policy:
+            _require(method == "POST" and self.token)
+            return _token_request(method, path, self.token, body, success=201)
         return _transport(method, path, credential, body, expected=self.policy["credential_sha256"])
 
     def _scope(self, job):
@@ -198,6 +205,11 @@ class Publisher:
         credential = self.policy["credential"]
         _require(not Path(credential).samefile(git.policy["credential"])
                  and sha256(_read_private(credential, 8192)).hexdigest() == self.policy["credential_sha256"])
+        if "app_identity" in self.policy:
+            app = dict(key=credential, identity=self.policy["app_identity"])
+            if not self.token:
+                self.token = app_token(app, git, self.policy["author"], publisher=True)
+            return
         user = self.request("GET", "/user", credential)
         repo = self.request("GET", git.root, credential)
         visible = self.request("GET", "/user/repos?affiliation=owner,collaborator,organization_member&per_page=100",
