@@ -58,6 +58,11 @@ def _config(config, ledger):
     fields = ("project", "repository", "approval", "generation", "human", "coordinator")
     limits = ("max_repairs", "capacity", "next_check_seconds", "investigation_seconds")
     diagnostics = config.get("diagnostics", [])
+    pins = config.get("review_supplements", {})
+    if (not isinstance(pins, dict) or any(
+            not _text(key) or not isinstance(pin, str) or len(pin) != 64
+            or not all(c in "0123456789abcdef" for c in pin) for key, pin in pins.items())):
+        raise ValueError("invalid review evidence pin")
     if (not all(_text(config.get(key)) for key in fields)
             or not all(_integer(config.get(key)) for key in limits)
             or type(config.get("repair_failed_checks", False)) is not bool
@@ -112,8 +117,14 @@ def _terminal(receipt):
     return receipt is not None and receipt["status"] in _TERMINAL
 
 
+def _guarded(job):
+    packet = job["packet"]
+    return ((job["action"] in ("repair", "provision") and "failed_check" in packet)
+            or (job["action"] in ("review", "provision") and "review_supplement" in packet))
+
+
 def _denied(job, receipt):
-    return (job["action"] in ("repair", "provision") and job["packet"].get("failed_check")
+    return (_guarded(job)
             and _matches(receipt, {"status": "refused", "native_id": "local-denial/" + job["id"],
                                    "evidence": "supervisor/withheld-before-dispatch/" + job["id"]}))
 
@@ -217,18 +228,18 @@ class _Cycle:
         if not self._record(job):
             return
         try:
-            if job["packet"].get("failed_check"):
+            if _guarded(job):
                 if not preflight or not preflight():
                     raise BeforeDispatchDenied()
             receipt = invoke(deepcopy(job))
         except BeforeDispatchDenied:
-            if job["action"] not in ("provision", "repair") or not job["packet"].get("failed_check"):
+            if not _guarded(job):
                 raise
             # Record the supervisor's own refusal. No worker acknowledgment
             # or external result is asserted and the reservation cannot replay.
             receipt = dict(job, status="refused", native_id="local-denial/" + job["id"],
                            evidence="supervisor/withheld-before-dispatch/" + job["id"])
-            if job["action"] == "repair":
+            if job["action"] in ("repair", "review"):
                 binding = job["packet"]["binding"]
                 receipt.update(session=binding["session"], lease=binding["lease"])
             if not self._observe(job, receipt, local=True):
@@ -390,7 +401,7 @@ class _Cycle:
             packet = job["packet"]
             # A cancelled correction consumes its provision opportunity.
             # Oscillating check evidence must never mint a new reservation.
-            if job["id"] in cancelled and not packet.get("failed_check"):
+            if job["id"] in cancelled and not _guarded(job):
                 continue
             if (packet["input_revision"], packet["phase"], packet["attempt"]) == (
                 item["revision"], phase, attempt,
@@ -399,7 +410,7 @@ class _Cycle:
         return None, None
 
     def _start_work(self, item, phase, attempt, candidate, excluded, references, integration, revisions, review,
-                    failed=None):
+                    failed=None, supplement=None):
         provision, found = self._phase_record(item, "provision", phase, attempt)
         if provision:
             if not _terminal(found):
@@ -435,6 +446,8 @@ class _Cycle:
             "expected": item["expected"], "references": references,
             "exclude_revisions": revisions, "integration": integration,
         }
+        if phase == "review" and supplement:
+            packet["review_supplement"] = supplement
         if phase == "repair" and failed:
             packet["failed_check"] = failed[2]
         if phase == "test":
@@ -456,6 +469,17 @@ class _Cycle:
             def preflight():
                 nonlocal changed
                 changed = not source.current(item["id"], existing)
+                return not changed
+        if phase == "review" and supplement:
+            previous = preflight
+
+            def preflight():
+                nonlocal changed
+                try:
+                    changed = ((previous is not None and not previous())
+                               or not self.checks.stage.supplement_current(supplement))
+                except Exception:
+                    changed = True
                 return not changed
         if phase == "repair" and failed:
             previous = preflight
@@ -500,6 +524,8 @@ class _Cycle:
                 unused = dict(provision, worker=binding["worker"],
                               packet=dict(provision["packet"], binding=binding))
                 self._retirement(item, unused, True)
+            if phase == "review" and supplement:
+                return "review checks changed"
             if phase == "repair" and failed:
                 return "failed check requires reconciliation"
             if phase == "test":
@@ -531,8 +557,12 @@ class _Cycle:
             source = getattr(self.checks, "existing", None)
             existing = source.candidate(item["id"]) if source is not None else None
 
+            review_packet = action["packet"].get("review", {}).get("packet", {})
+            supplement = review_packet.get("review_supplement")
+
             def candidate_current():
-                return existing is None or source.current(item["id"], existing)
+                return ((existing is None or source.current(item["id"], existing))
+                        and (not supplement or self.checks.stage.supplement_current(supplement)))
 
             def current():
                 page = deepcopy(self.tracker.read())
@@ -540,7 +570,7 @@ class _Cycle:
                         and _authorized(self.checks, self.config, page) and candidate_current())
 
             self._effect(action, lambda reserved: adapter.submit(reserved, current),
-                         preflight=candidate_current if existing is not None else None)
+                         preflight=candidate_current if existing is not None or supplement else None)
         return None
 
     def _proof(self, item, candidate, review):
@@ -717,7 +747,7 @@ class _Cycle:
         producers = set()
         verifiers = set()
         phase, attempt, last, review = "assess", 0, None, None
-        published = failed = None
+        published = failed = supplement = None
         source = getattr(self.checks, "existing", None)
         existing = source.candidate(item["id"]) if source is not None else None
         if existing is not None:
@@ -765,6 +795,8 @@ class _Cycle:
             job, receipt = self._phase_record(item, phase, phase, attempt)
             if job is None:
                 provision, proof = self._phase_record(item, "provision", phase, attempt)
+                if supplement and phase == "review" and provision and provision["id"] in self._cancelled(item):
+                    return view("held", "review checks changed", candidate=candidate, last=last)
                 if failed and provision and provision["id"] in self._cancelled(item):
                     return view("held", "failed check requires reconciliation", candidate=candidate, last=last)
                 if provision and (not _terminal(proof) or proof["status"] != "pass"):
@@ -773,12 +805,14 @@ class _Cycle:
                     reason = self._start_work(
                         item, phase, attempt, candidate,
                         verifiers if phase == "repair" else authors if phase == "review" else producers,
-                        references, integration, revisions, review, failed,
+                        references, integration, revisions, review, failed, supplement,
                     )
                     if reason:
                         self._hold(item, reason)
                         return view("held", reason, candidate=candidate, last=last)
                 return view("open", phase, candidate=candidate, last=last, owner=item["owner"])
+            if phase == "review" and job["packet"].get("review_supplement") != supplement:
+                return view("held", "review context changed", candidate=candidate, last=last)
             if job["revision"] != candidate:
                 return view("held", "candidate mismatch", candidate=candidate, last=last)
             if not _terminal(receipt):
@@ -805,6 +839,21 @@ class _Cycle:
             if phase in ("review", "test"):
                 verifiers.add(principal)
             if receipt["status"] == "fail":
+                # An explicit investigation can authorize one more independent
+                # review with previously missing CI evidence, never more edits.
+                if (phase == "review" and published and attempt == self.config["max_repairs"]
+                        and self.config.get("review_supplements", {}).get(item["id"])):
+                    prior, _ = self._phase_record(item, "provision", "review", attempt + 1)
+                    plan = (prior["packet"].get("review_supplement") if prior
+                            else self.checks.stage.supplement(published, receipt))
+                    if (not plan or _key(plan) != self.config["review_supplements"][item["id"]]
+                            or plan["rejection"] != receipt["id"] or plan["prior"] != _key(receipt)
+                            or plan["publication"] != published["id"] or plan["head"] != candidate
+                            or plan["base"] != item["revision"] or not plan["checks"]):
+                        return view("held", "unverified review evidence", candidate=candidate, last=last)
+                    supplement = plan
+                    attempt += 1
+                    continue
                 if attempt >= self.config["max_repairs"]:
                     reason = "bounded correction exhausted"
                     return {**view("investigation", reason, candidate=candidate, last=last),

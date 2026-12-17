@@ -52,3 +52,10 @@ Distinguish an incomplete approval from a confirmed failed required check.
 Only use a failed check for correction under an authorized repair policy
 with exact current evidence. Keep the failed revision excluded, preserve
 uncertain merges for readback and obtain fresh review and CI for the repair.
+
+For missing evidence in an exhausted technical review, investigate the
+original finding against the unchanged publication. If newly available
+required checks answer the question, use the separately authorized
+[supplemental review](../../DELIVERY.md#a-failed-review-with-missing-evidence)
+once. Give the reviewer both the finding and verified results. Keep all
+integration, frozen testing and acceptance gates.

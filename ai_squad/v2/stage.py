@@ -92,6 +92,37 @@ class ProtectedStage:
             return pin["ref"], pin["author"]
         return self.policy["routes"][job["outcome"]]["prefix"] + job["revision"], self.policy["author"]
 
+    def _supplement_checks(self, plan):
+        from .adoption import verify
+        route = self.policy["routes"][plan["outcome"]]
+        head, base = plan["head"], plan["base"]
+        _require(route["base"] == base and route["criterion"] == plan["criterion"])
+        pin = dict(base=base, head=head, ref=route["prefix"] + head, number=plan["number"],
+                   author=self.policy["author"], principal=plan["principal"], criterion=plan["criterion"])
+        _require(verify(self.github, pin) == plan["url"])
+        checks = self.github._checks(head, datetime.now(timezone.utc).replace(tzinfo=None), pre_merge=True)
+        _require(verify(self.github, pin) == plan["url"])
+        return checks
+
+    def supplement(self, published, rejected):
+        """Bind the failed review and publication to current required checks."""
+        from .delivery import _key
+        _require(published["status"] == "pass" and published["action"] == "publish"
+                 and rejected["status"] == "fail" and rejected["action"] == "review"
+                 and all(published[k] == rejected[k] for k in ("outcome", "project", "revision", "criterion"))
+                 and all(published["packet"][k] == rejected["packet"][k]
+                         for k in ("generation", "repository", "input_revision")))
+        plan = dict(outcome=rejected["outcome"], criterion=rejected["criterion"], head=rejected["revision"],
+                    base=rejected["packet"]["input_revision"], url=published["evidence"],
+                    number=int(published["native_id"]), publication=published["id"],
+                    principal=rejected["packet"]["binding"]["principal"], rejection=rejected["id"],
+                    prior=_key(rejected))
+        plan["checks"] = self._supplement_checks(plan)
+        return plan
+
+    def supplement_current(self, plan):
+        return self._supplement_checks(plan) == plan["checks"]
+
     def failed_checks(self, job):
         """Only definitive failures on the publisher's own, still-open PR qualify."""
         from .adoption import verify

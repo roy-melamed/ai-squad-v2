@@ -79,3 +79,20 @@ including the frozen revision and manifest when supplied. The engine verifies
 proof immediately before both effects and checks it again before accepting a
 test result for human review. Changed proof holds the reserved scope for
 reconciliation.
+
+### A failed review with missing evidence
+
+When a published change exhausts its repair allowance, preserve the failed
+review and investigate the finding. If the missing evidence is now available,
+a separately authorized binding can pin one supplemental review for that
+outcome in engine.review_supplements. The default is disabled. The value is
+the digest of the exact failed receipt, publication identity, candidate,
+baseline, reviewer, pull request and successful required checks from the
+stage adapter. Inspect the finding and the evidence before enrollment.
+Include the finding and check results in the independent reviewer's input.
+
+Provision a fresh session once on the unchanged head. Verify the pinned
+checks before provisioning, delivery, approval and integration. The extra
+review cannot extend the repair budget, substitute for an independent
+verdict, replay an uncertain delivery or resume a refusal. Another failure
+returns to investigation. Keep the original verdict and all receipts.
