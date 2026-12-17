@@ -137,10 +137,39 @@ def _verify(state, binding):
                  if not receipt or receipt["status"] not in ("pass", "fail"))
     require(digest(previous) == binding["predecessor"] and prior == binding.get("history")
             and holds <= set(jira["holds"]), "previous delivery or hold changed")
-    return _intake_holds(state, binding, previous)
+    return _intake_holds(state, binding, previous, holds)
 
 
-def _intake_holds(state, binding, previous):
+def _issue_ids(binding, previous, guarded):
+    """Index durable predecessor facts independently of the current Jira keys."""
+    routes = binding["jira"]["routes"]
+    current = {key: route["id"] for key, route in routes.items()}
+    ids = list(current.values())
+    require(all(isinstance(ident, str) and re.fullmatch("[1-9][0-9]*", ident) for ident in ids)
+            and len(set(ids)) == len(ids), "duplicate or invalid current issue identity")
+    by_key, incomplete = {}, set()
+    for job, _ in previous:
+        key, ident = job["outcome"], job["packet"].get("issue")
+        if not isinstance(ident, str) or not re.fullmatch("[1-9][0-9]*", ident):
+            incomplete.add(key)
+            continue
+        by_key.setdefault(key, set()).add(ident)
+    pins = binding.get("predecessor_issues", {})
+    require(isinstance(pins, dict) and pins.keys() <= guarded | by_key.keys() | incomplete,
+            "unbound predecessor identity")
+    for key, ident in pins.items():
+        require(isinstance(ident, str) and re.fullmatch("[1-9][0-9]*", ident)
+                and (key not in by_key or by_key[key] == {ident}), "crossed predecessor identity")
+        by_key.setdefault(key, set()).add(ident)
+    require((guarded | incomplete) <= by_key.keys(), "unresolved predecessor issue identity")
+    by_id = {}
+    for key, known in by_key.items():
+        for ident in known:
+            by_id.setdefault(ident, set()).add(key)
+    return current, by_key, by_id, incomplete
+
+
+def _intake_holds(state, binding, previous, guarded=()):
     jira = binding["jira"]
     entries = binding.get("intake")
     reasons = private(state / "last.json") if os.path.lexists(state / "last.json") else {}
@@ -148,15 +177,31 @@ def _intake_holds(state, binding, previous):
                if reason in ("awaiting new evidence", "already reserved")}
     legacy_holds = {key for key, reason in reasons.items()
                     if reason in ("held", "restricted operation", "readback only", "human decision")}
-    require(legacy_holds <= set(jira["holds"]), "previous delivery or hold changed")
-    if "intake" not in binding:
-        require(all(key in jira["holds"] or not jira["routes"].get(key, {}).get("authorized")
-                    for key in waiting), "previous trigger remains unavailable")
-        return set()
-    prior_keys = {job["outcome"] for job, _ in previous}
+    declared = set(jira["holds"])
+    archived = binding.get("archived_holds", [])
+    require(isinstance(archived, list) and all(isinstance(key, str) for key in archived)
+            and len(archived) == len(set(archived))
+            and set(archived) <= declared - jira["routes"].keys(), "invalid archived holds")
+    require(legacy_holds <= declared, "previous delivery or hold changed")
+    guarded = set(guarded) | legacy_holds | declared | set(archived)
+    current, by_key, by_id, incomplete = _issue_ids(binding, previous, guarded | waiting)
     enrolled = entries.keys() if isinstance(entries, dict) else set()
     blocked = set()
-    for key in (waiting | prior_keys | enrolled) & jira["routes"].keys():
+    for key, ident in current.items():
+        old_keys = by_id.get(ident, set())
+        if (old_keys - {key} or by_key.get(key, {ident}) != {ident}
+                or key in guarded or key in incomplete):
+            blocked.add(key)
+            continue
+        if "intake" not in binding:
+            if key in waiting:
+                require(key in jira["holds"] or not jira["routes"][key].get("authorized"),
+                        "previous trigger remains unavailable")
+            elif old_keys:
+                blocked.add(key)
+            continue
+        if not (old_keys or key in waiting or key in enrolled):
+            continue
         try:
             require(isinstance(entries, dict) and key in entries and key in waiting,
                     "intake or prior disposition unavailable")
@@ -403,12 +448,17 @@ def _scan(registry, document, project, slots):
             return grant
 
         def intake_holds():
-            return (_intake_holds(state, binding, _rows(state, project))
-                    if "intake" in binding else set())
+            return _verify(state, binding)
 
         def permitted(job):
-            return (job in ledger.pending() and fence() == grant
-                    and job["outcome"] not in intake_holds())
+            key = job["outcome"]
+            if not (job in ledger.pending() and fence() == grant and key not in intake_holds()):
+                return False
+            if job["action"] == "project":
+                # The tracker verifies native identity at every split write boundary.
+                return True
+            item, _, _, valid = tracker._issue(key)
+            return valid and item["authorized"] and not item["held"] and item["dependencies_ready"]
 
         def room():
             if not slots or worker.started:

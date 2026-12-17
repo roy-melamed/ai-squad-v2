@@ -95,9 +95,9 @@ def verify(key, ref, binding, history):
     prd = _bytes(binding["prd"]["path"])
     require(sha256(prd).hexdigest() == plan["approval"], "approved PRD bytes changed")
 
-    rows = [(job, result) for job, result in history if job["outcome"] == key]
+    rows = [(job, result) for job, result in history if job["packet"].get("issue") == plan["issue"]]
     require(rows and all(job["action"] in ("assess", "comment")
-                and job["project"] == engine["project"] and job["packet"]["issue"] == plan["issue"]
+                and job["project"] == engine["project"] and job["outcome"] == key
                 and result and result["status"] in ("pass", "fail")
                 and all(isinstance(result.get(field), str) and result[field].strip()
                         for field in ("native_id", "evidence"))

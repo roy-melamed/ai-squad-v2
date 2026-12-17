@@ -339,6 +339,108 @@ for line in sys.stdin:
     def test_intake_fail_diagnostic_has_no_repair_authority(self):
         self.check_diagnostic_follow_up("fail")
 
+    def renamed_issue(self):
+        self.enrolled_intake()
+        routes = self.binding["jira"]["routes"]
+        routes["ABC-8"] = routes.pop("ABC-1")
+
+        def renamed(host, path, auth=None):
+            result = self.jira.get(host, path, auth)
+            if result.get("id") == "101" and result.get("key") == "ABC-1":
+                return dict(result, key="ABC-8")
+            return result
+
+        jira_read = patch.object(jira_fixture.cloud, "_get", renamed)
+        jira_read.start()
+        self.addCleanup(jira_read.stop)
+        self.binding["watermark"] = DeliveryJira(self.binding["jira"]).read()["watermark"]
+        self.grant["binding"] = service.digest(self.binding)
+        write(self.registry, self.document)
+
+    def test_intake_immutable_rename_is_held_in_shadow_live_scan_and_restart(self):
+        self.renamed_issue()
+        proposal = runner.shadow(self.state, self.binding)
+        view = proposal["proposed"]["items"]["ABC-8"]["decision"]
+        self.assertEqual((view["state"], view["operations"]), ("held", []))
+        self.assertFalse(proposal["matches"])
+        self.prepare()
+        for _ in range(2):
+            report = self.run_mode()["reports"]["ABC"]
+            self.assertEqual(report["states"], {"ABC-8": "held"})
+            self.assertEqual(report["reservations"], 0)
+        self.assertFalse(self.jira.posts)
+        self.assertFalse(runner._live(self.folder))
+
+    def test_intake_duplicate_current_id_rejected_before_admission_and_shadow(self):
+        self.enrolled_intake()
+        routes = self.binding["jira"]["routes"]
+        routes["ABC-8"] = deepcopy(routes["ABC-1"])
+        self.grant["binding"] = service.digest(self.binding)
+        write(self.registry, self.document)
+        self.prepare()
+        with self.assertRaisesRegex(ValueError, "duplicate or invalid current issue identity"):
+            runner.shadow(self.state, self.binding)
+        for _ in range(2):
+            self.run_mode(expected=1)
+        self.assertFalse(self.jira.posts)
+        self.assertEqual(runner._rows(self.folder, "ABC"), [])
+
+    def test_intake_native_rename_after_reservation_prevents_worker_start(self):
+        self.enrolled_intake()
+        self.prepare()
+        original = runner._Workers.provision
+
+        def rename_at_boundary(worker, job):
+            def renamed(host, path, auth=None):
+                result = self.jira.get(host, path, auth)
+                if result.get("id") == "101" and result.get("key") == "ABC-1":
+                    return dict(result, key="ABC-8")
+                return result
+            with patch.object(jira_fixture.cloud, "_get", renamed):
+                return original(worker, job)
+
+        with patch.object(runner._Workers, "provision", rename_at_boundary):
+            self.run_mode(expected=1)
+        self.assertFalse(runner._live(self.folder))
+        [provision] = [(job, receipt) for job, receipt in runner._rows(self.folder, "ABC")
+                       if job["action"] == "provision"]
+        self.assertIsNone(provision[1])
+
+    def test_intake_key_only_hold_requires_pin_and_follows_immutable_issue(self):
+        write(self.state / "last.json", {"ABC-8": "held"})
+        self.binding["holds"] = self.binding["jira"]["holds"] = ["ABC-8"]
+        with self.assertRaisesRegex(ValueError, "unresolved predecessor issue identity"):
+            runner._verify(self.state, self.binding)
+        self.binding["predecessor_issues"] = {"ABC-8": "101"}
+        self.assertEqual(runner._verify(self.state, self.binding), {"ABC-1"})
+
+    def test_archived_only_hold_fences_current_alias_without_predecessor_rows(self):
+        self.assertFalse((self.state / "last.json").exists())
+        self.assertFalse(self.previous.rows())
+        self.binding["holds"] = self.binding["jira"]["holds"] = ["ABC-8"]
+        self.binding["archived_holds"] = self.binding["comparison"]["archived_holds"] = ["ABC-8"]
+        with self.assertRaisesRegex(ValueError, "unresolved predecessor issue identity"):
+            runner._verify(self.state, self.binding)
+        self.binding["predecessor_issues"] = {"ABC-8": "101"}
+        self.grant["binding"] = service.digest(self.binding)
+        write(self.registry, self.document)
+        shadow = runner.shadow(self.state, self.binding)
+        self.assertEqual(shadow["proposed"]["items"]["ABC-1"]["decision"]["state"], "held")
+        self.assertFalse(shadow["matches"])
+        self.prepare()
+        for _ in range(2):
+            report = self.run_mode()["reports"]["ABC"]
+            self.assertEqual(report["states"], {"ABC-1": "held"})
+            self.assertEqual(report["reservations"], 0)
+        self.assertFalse(self.jira.posts)
+        self.assertFalse(runner._live(self.folder))
+
+    def test_declared_hold_with_distinct_id_leaves_non_intake_route_unchanged(self):
+        self.binding["holds"] = self.binding["jira"]["holds"] = ["ABC-8"]
+        self.binding["predecessor_issues"] = {"ABC-8": "108"}
+        proposed = runner.propose(self.state, self.binding, 100)["items"]["ABC-1"]
+        self.assertEqual(proposed["decision"], self.binding["comparison"]["items"]["ABC-1"]["decision"])
+
     def prepare(self):
         self.folder = runner.initialize(self.state, self.binding)
         write(self.folder / "authorization.json", self.grant)
@@ -377,6 +479,7 @@ for line in sys.stdin:
     def test_shadow_omissions_and_archived_holds_do_not_expand_scope(self):
         source = self.binding["comparison"]
         write(self.state / "last.json", {"ABC-2": "awaiting new evidence"})
+        self.binding["predecessor_issues"] = {"ABC-2": "102"}
         result = runner.shadow(self.state, self.binding)
         self.assertEqual(result["compared"], 2)
         self.assertEqual(result["differences"], {"ABC-2": ["missing route"]})
@@ -416,6 +519,7 @@ for line in sys.stdin:
         with self.assertRaises(ValueError):
             runner.propose(self.state, self.binding, 100)
         self.binding["jira"]["routes"]["ABC-1"]["authorized"] = False
+        self.binding["predecessor_issues"] = {"ABC-1": "101"}
         result = runner.propose(self.state, self.binding, 100)
         self.assertEqual(result["items"]["ABC-1"]["decision"]["operations"], [])
         self.assertEqual(result["items"]["ABC-1"]["decision"]["state"], "held")
