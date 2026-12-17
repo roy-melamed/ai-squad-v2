@@ -446,10 +446,8 @@ class _Preview(delivery._Cycle):
             if preflight is not None:
                 phase = job["packet"]["phase"]
                 checks = self.config.get("repair_failed_checks")
-                supplement = self.config.get("review_supplements", {}).get(job["outcome"])
-                retest = job["packet"].get("retest")
                 allowed = (phase == "review" or (phase == "repair" and checks)
-                           or (phase == "test" and (checks or supplement or retest)))
+                           or (phase == "test" and getattr(self.checks, "stage", None) is not None))
                 require(job["action"] == "provision" and allowed and preflight(),
                         "cannot preview an unverified candidate")
             self._intent(job, "reserve")
@@ -662,11 +660,11 @@ class _Checks:
                         and any(j["action"] == "retire" and j["packet"]["work"] == assessments[0]["id"]
                                 and j["packet"]["binding"] == assessments[0]["packet"]["binding"]
                                 for j, _ in rows))
-            tests = [j for j, r in rows if j["action"] == "test" and j["revision"] == view["candidate"]
-                     and matches_result(j, r)]
+            tests = [(j, r) for j, r in rows if j["action"] == "test"
+                     and j["revision"] == view["candidate"] and matches_result(j, r)]
             if len(tests) != 1:
                 return False
-            packet = tests[0]["packet"]
+            packet = tests[0][0]["packet"]
         # A retest is a new reservation for a specific prior test failure.
         # Check the durable original again at dispatch and acceptance.
         if "retest" in packet:
@@ -691,7 +689,11 @@ class _Checks:
                 return False
             review = dict(review, attested=True, evidence=approvals[0]["evidence"])
         current = self.integration(self.binding["engine"], item, proof["revision"], review)
-        return digest(current) == digest(proof)
+        # The remote read can outlive an evidence withdrawal. Revalidate just
+        # before authorizing a projection, including a recovered split write.
+        return digest(current) == digest(proof) and (
+            job["action"] != "project" or matches_result(*tests[0])
+        )
 
 
 class _Workers(EphemeralWorker):

@@ -82,7 +82,12 @@ class Coverage(unittest.TestCase):
         check.integration = self.f.checks.integration
         projection = [j for j, _ in check.ledger.rows() if j["action"] == "project"][-1]
         self.assertTrue(check.proof_current(projection))
-        artifact.unlink()
+        def withdraw_during_read(*args):
+            artifact.unlink()
+            return self.f.checks.integration(*args)
+
+        with patch.object(check, "integration", withdraw_during_read):
+            self.assertFalse(check.proof_current(projection))
         self.assertFalse(check.proof_current(projection))
         self.record(self.names, value=b"new proof")
         self.assertFalse(check.proof_current(projection))
@@ -159,6 +164,19 @@ class Coverage(unittest.TestCase):
             self.capture("test")
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
+        before = []
+        for job, receipt in f.ledger.rows():
+            if job["action"] == "provision" and job["packet"]["phase"] == "test":
+                break
+            before.append((job, receipt))
+        preview = service._Preview(self.binding, 1, before, db)
+        preview.checks.integration = f.checks.integration
+        preview.profile = {"worker": "tester"}
+        with patch.object(preview, "available", return_value=True):
+            preview._evaluation(f.tracker.items["issue"], run=True)
+        projected, = preview.reservations["issue"]
+        self.assertEqual(projected["id"], job["id"])
+        self.assertEqual(projected["packet"], digest(job["packet"]))
         for expected in ("investigation", "acceptance"):
             if expected == "acceptance":
                 self.record(self.names)
