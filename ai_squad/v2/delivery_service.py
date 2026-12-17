@@ -140,7 +140,7 @@ def _verify(state, binding):
     return _intake_holds(state, binding, previous, holds)
 
 
-def _issue_ids(binding, previous, guarded):
+def _issue_ids(binding, previous, guarded, *, strict):
     """Index durable predecessor facts independently of the current Jira keys."""
     routes = binding["jira"]["routes"]
     current = {key: route["id"] for key, route in routes.items()}
@@ -161,7 +161,8 @@ def _issue_ids(binding, previous, guarded):
         require(isinstance(ident, str) and re.fullmatch("[1-9][0-9]*", ident)
                 and (key not in by_key or by_key[key] == {ident}), "crossed predecessor identity")
         by_key.setdefault(key, set()).add(ident)
-    require((guarded | incomplete) <= by_key.keys(), "unresolved predecessor issue identity")
+    if strict:
+        require((guarded | incomplete) <= by_key.keys(), "unresolved predecessor issue identity")
     by_id = {}
     for key, known in by_key.items():
         for ident in known:
@@ -171,7 +172,9 @@ def _issue_ids(binding, previous, guarded):
 
 def _intake_holds(state, binding, previous, guarded=()):
     jira = binding["jira"]
-    entries = binding.get("intake")
+    entries = binding.get("intake", {})
+    require(isinstance(entries, dict), "invalid intake binding")
+    strict = "intake" in binding or "predecessor_issues" in binding
     reasons = private(state / "last.json") if os.path.lexists(state / "last.json") else {}
     waiting = {key for key, reason in reasons.items()
                if reason in ("awaiting new evidence", "already reserved")}
@@ -184,8 +187,10 @@ def _intake_holds(state, binding, previous, guarded=()):
             and set(archived) <= declared - jira["routes"].keys(), "invalid archived holds")
     require(legacy_holds <= declared, "previous delivery or hold changed")
     guarded = set(guarded) | legacy_holds | declared | set(archived)
-    current, by_key, by_id, incomplete = _issue_ids(binding, previous, guarded | waiting)
-    enrolled = entries.keys() if isinstance(entries, dict) else set()
+    current, by_key, by_id, incomplete = _issue_ids(binding, previous, guarded | waiting, strict=strict)
+    enrolled = entries.keys()
+    require(enrolled <= current.keys() | by_key.keys() | guarded | waiting,
+            "unbound intake route")
     blocked = set()
     for key, ident in current.items():
         old_keys = by_id.get(ident, set())
@@ -203,7 +208,7 @@ def _intake_holds(state, binding, previous, guarded=()):
         if not (old_keys or key in waiting or key in enrolled):
             continue
         try:
-            require(isinstance(entries, dict) and key in entries and key in waiting,
+            require(key in entries and key in waiting,
                     "intake or prior disposition unavailable")
             intake.verify(key, entries[key], binding, previous)
         except (ValueError, OSError, KeyError, TypeError, AttributeError, RecursionError):

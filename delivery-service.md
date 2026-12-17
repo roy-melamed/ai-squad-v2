@@ -77,16 +77,18 @@ admission and effect checks. Unavailable evidence holds the route and its
 dependencies. Existing holds, questions, receipt fences, and activation
 requirements continue to apply.
 
-Predecessor receipts are indexed by immutable Jira issue ID. A current key
-that differs from the predecessor key holds that issue for reconciliation.
-Duplicate configured issue IDs fail verification. For historical holds or
-dispositions recorded only by key, including declared and archived holds with no ledger
-or disposition entry, use the grant-bound
-`predecessor_issues` mapping from historical key to independently verified
-immutable ID. A pin must agree with any existing receipt identity. If the
-identity cannot be established, the supervisor fences the project because it
-cannot determine which current issue carries the historical restriction.
-Shadow, restart, and effect admission apply the same identity checks.
+Predecessor receipts are indexed by immutable Jira issue ID for every binding.
+A key change holds the known issue for reconciliation. Duplicate configured IDs
+fail verification. Legacy bindings that omit both `intake` and
+`predecessor_issues` retain key-based holds when the historical ID is unknown,
+including archive-only holds. Their existing no-replay checks still apply.
+
+Either optional field opts into strict identity verification. Supply
+grant-bound `predecessor_issues` for historical dispositions or declared
+holds without a receipt identity, including archive-only holds. Each entry
+maps the historical key to an independently verified immutable ID and must
+agree with existing receipts. Missing or malformed identity evidence fences the
+project. Shadow, restart, and effect admission use the same identity checks.
 
 The shadow report retains differences from the predecessor for independent
 review. Review the new operation and its authority before accepting a

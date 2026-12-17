@@ -339,8 +339,10 @@ for line in sys.stdin:
     def test_intake_fail_diagnostic_has_no_repair_authority(self):
         self.check_diagnostic_follow_up("fail")
 
-    def renamed_issue(self):
+    def renamed_issue(self, *, intake=True):
         self.enrolled_intake()
+        if not intake:
+            del self.binding["intake"]
         routes = self.binding["jira"]["routes"]
         routes["ABC-8"] = routes.pop("ABC-1")
 
@@ -370,6 +372,19 @@ for line in sys.stdin:
             self.assertEqual(report["reservations"], 0)
         self.assertFalse(self.jira.posts)
         self.assertFalse(runner._live(self.folder))
+
+    def test_legacy_ledger_id_still_fences_renamed_issue(self):
+        self.renamed_issue(intake=False)
+        self.assertNotIn("intake", self.binding)
+        self.assertNotIn("predecessor_issues", self.binding)
+        view = runner.shadow(self.state, self.binding)["proposed"]["items"]["ABC-8"]["decision"]
+        self.assertEqual((view["state"], view["operations"]), ("held", []))
+        self.prepare()
+        for _ in range(2):
+            report = self.run_mode()["reports"]["ABC"]
+            self.assertEqual(report["states"], {"ABC-8": "held"})
+            self.assertEqual(report["reservations"], 0)
+        self.assertFalse(self.jira.posts)
 
     def test_intake_duplicate_current_id_rejected_before_admission_and_shadow(self):
         self.enrolled_intake()
@@ -409,6 +424,7 @@ for line in sys.stdin:
     def test_intake_key_only_hold_requires_pin_and_follows_immutable_issue(self):
         write(self.state / "last.json", {"ABC-8": "held"})
         self.binding["holds"] = self.binding["jira"]["holds"] = ["ABC-8"]
+        self.binding["predecessor_issues"] = {}
         with self.assertRaisesRegex(ValueError, "unresolved predecessor issue identity"):
             runner._verify(self.state, self.binding)
         self.binding["predecessor_issues"] = {"ABC-8": "101"}
@@ -419,6 +435,7 @@ for line in sys.stdin:
         self.assertFalse(self.previous.rows())
         self.binding["holds"] = self.binding["jira"]["holds"] = ["ABC-8"]
         self.binding["archived_holds"] = self.binding["comparison"]["archived_holds"] = ["ABC-8"]
+        self.binding["predecessor_issues"] = {}
         with self.assertRaisesRegex(ValueError, "unresolved predecessor issue identity"):
             runner._verify(self.state, self.binding)
         self.binding["predecessor_issues"] = {"ABC-8": "101"}
@@ -440,6 +457,31 @@ for line in sys.stdin:
         self.binding["predecessor_issues"] = {"ABC-8": "108"}
         proposed = runner.propose(self.state, self.binding, 100)["items"]["ABC-1"]
         self.assertEqual(proposed["decision"], self.binding["comparison"]["items"]["ABC-1"]["decision"])
+
+    def test_legacy_archive_only_hold_without_identity_pin(self):
+        self.assertFalse(self.previous.rows())
+        self.assertFalse((self.state / "last.json").exists())
+        self.binding["holds"] = self.binding["jira"]["holds"] = ["ABC-8"]
+        self.binding["archived_holds"] = self.binding["comparison"]["archived_holds"] = ["ABC-8"]
+        self.assertTrue(runner.shadow(self.state, self.binding)["matches"])
+        self.grant["binding"] = service.digest(self.binding)
+        write(self.registry, self.document)
+        self.prepare()
+        self.assertTrue(self.run_mode()["reports"]["ABC"]["sent"])
+
+    def test_strict_identity_opt_in_rejects_malformed_bindings(self):
+        for key, value in (("intake", None), ("intake", {"FOREIGN-1": {}}),
+                           ("predecessor_issues", None),
+                           ("predecessor_issues", {"ABC-1": "101"}),
+                           ("predecessor_issues", {"ABC-8": "not-an-id"})):
+            with self.subTest(key=key, value=value), patch.dict(self.binding, {key: value}):
+                with self.assertRaises(ValueError):
+                    runner._verify(self.state, self.binding)
+        self.binding["holds"] = self.binding["jira"]["holds"] = ["ABC-8"]
+        self.binding["archived_holds"] = ["ABC-8"]
+        with patch.dict(self.binding, {"intake": {}}):
+            with self.assertRaisesRegex(ValueError, "unresolved predecessor issue identity"):
+                runner._verify(self.state, self.binding)
 
     def prepare(self):
         self.folder = runner.initialize(self.state, self.binding)
@@ -479,7 +521,6 @@ for line in sys.stdin:
     def test_shadow_omissions_and_archived_holds_do_not_expand_scope(self):
         source = self.binding["comparison"]
         write(self.state / "last.json", {"ABC-2": "awaiting new evidence"})
-        self.binding["predecessor_issues"] = {"ABC-2": "102"}
         result = runner.shadow(self.state, self.binding)
         self.assertEqual(result["compared"], 2)
         self.assertEqual(result["differences"], {"ABC-2": ["missing route"]})
