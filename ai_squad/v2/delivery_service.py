@@ -530,7 +530,7 @@ class _Checks:
                 and all(marker[k] == action[k] == job[k] for k in ("project", "outcome", "criterion"))
                 and all(marker["packet"][k] == action["packet"][k] == packet[k]
                         for k in ("generation", "repository", "input_revision"))
-                and action["id"] not in rows and packet["references"][-1] == reference
+                and action["id"] not in rows and packet["references"].count(reference) == 1
                 and marker["revision"] == proof["head"] == action["revision"]
                 and proof["base"] == job["revision"] and self.stage.failed_checks(action) == proof)
 

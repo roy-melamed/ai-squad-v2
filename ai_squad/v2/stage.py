@@ -104,8 +104,9 @@ class ProtectedStage:
                    author=author, principal=principal, criterion=job["criterion"])
         url = verify(git, pin)
         now = datetime.now(timezone.utc).replace(tzinfo=None)
-        _require(review.get("attested") is True and
-                 git._reviews(pull, review, ident, principal, author, 1, now)["state"] == "APPROVED")
+        minimum, _ = git._stage(base)
+        _require(minimum >= 1 and review.get("attested") is True and
+                 git._reviews(pull, review, ident, principal, author, minimum, now)["state"] == "APPROVED")
         result = git.get(f"{git.root}/commits/{head}/check-runs?filter=latest&per_page=100")
         rows = result["check_runs"]
         _require(isinstance(rows, list) and type(result["total_count"]) is int

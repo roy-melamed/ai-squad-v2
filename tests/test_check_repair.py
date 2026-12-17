@@ -30,6 +30,11 @@ class Evidence(unittest.TestCase):
                 self.assertIsNone(stage.failed_checks(self.job))
         self.assertFalse(self.gates.writes)
 
+    def test_all_required_approvals(self):
+        rule = self.gates.responses[git.RULES]["required_pull_request_reviews"]
+        with patch.dict(rule, required_approving_review_count=2), self.assertRaises(ValueError):
+            self.gates.stage.failed_checks(self.job)
+
     def test_wrong_provenance_fails_closed(self):
         for record, change in [
             (self.row, dict(app={"id": 7})), (self.row, dict(head_sha=git.BASE)),
@@ -154,6 +159,46 @@ class Correction(unittest.TestCase):
         self.assertEqual(len(self.records("repair")), 2)
         self.assertEqual([j["action"] for j in self.f.worker.calls].count("repair"), 1)
         self.assertFalse(self.records("stage"))
+
+    def test_second_correction_rechecks_original_failure_and_retains_verdict(self):
+        from ai_squad.v2.delivery_service import _Checks
+        self.f.config["max_repairs"] = 3
+        send = self.f.worker.send
+        def correction(job, packet):
+            result = send(job, packet)
+            if job["action"] == "repair" and packet["attempt"] == 2:
+                result.update(status="fail", evidence="rejected-correction")
+            return result
+        with patch.object(self.f.worker, "send", correction):
+            self.scan(32)
+        self.assertEqual(len(self.records("repair")), 3)
+        job = self.records("repair")[-1]
+        self.assertEqual(job["packet"]["references"][-1], "rejected-correction")
+        checks = _Checks.__new__(_Checks)
+        checks.binding = {"engine": self.f.config}
+        checks.stage = self.gate
+        checks.ledger = self.f.ledger
+        self.assertTrue(checks.failure_current(job))
+        self.gate.failures.clear()
+        self.assertFalse(checks.failure_current(job))
+
+    def test_shadow_retains_uncertain_merge_as_readback(self):
+        from ai_squad.v2.delivery_service import _Preview
+        import sqlite3
+        self.gate.failures.clear()
+        self.gate.lost_merge = True
+        self.scan()
+        gates = stage.Gates()
+        gates.setUp()
+        self.addCleanup(gates.doCleanups)
+        binding = dict(engine=self.f.config, github=gates.f.policy, stage=gates.policy, worker={})
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        with patch.object(stage.ProtectedStage, "readback", side_effect=AssertionError):
+            preview = _Preview(binding, 1, self.f.ledger.rows(), db)
+            preview.recover()
+        self.assertEqual([(op["action"], op["disposition"]) for op in preview.operations["issue"]],
+                         [("stage", "readback")])
 
     def test_stale_before_send(self):
         for _ in range(20):
