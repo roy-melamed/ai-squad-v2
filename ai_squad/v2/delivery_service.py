@@ -136,7 +136,7 @@ def _verification(state, binding):
             and engine["approval"] == binding["prd"]["sha256"]
             and engine["capacity"] == binding["worker"]["capacity"]
             and set(binding["holds"]) == set(jira["holds"]), "crossed delivery binding")
-    if engine.get("repair_failed_checks"):
+    if engine.get("repair_failed_checks") or engine.get("review_supplements"):
         require({"publication", "review_app", "stage"} <= binding.keys(), "missing CI correction adapters")
     if "adoptions" in binding:
         from .existing import validate
@@ -316,7 +316,7 @@ class _Preview(delivery._Cycle):
         if "adoptions" in binding:
             checks = SimpleNamespace(existing=ExistingChanges(GitHubIntegration(binding["github"]),
                                                              binding["adoptions"]))
-        if binding["engine"].get("repair_failed_checks") and rows:
+        if (binding["engine"].get("repair_failed_checks") or binding["engine"].get("review_supplements")) and rows:
             from .stage import ProtectedStage
             github = GitHubIntegration(binding["github"])
             stage = ProtectedStage(github, binding["engine"], binding["stage"], lambda _: False,
@@ -325,7 +325,8 @@ class _Preview(delivery._Cycle):
             # Reconstruct only settled publication and review history. The
             # comparison must never request a write token or submit a review.
             checks.publish = checks.attest = self
-            checks.stage = SimpleNamespace(failed_checks=stage.failed_checks, readback=self.readback,
+            checks.stage = SimpleNamespace(supplement=stage.supplement, supplement_current=stage.supplement_current,
+                                           failed_checks=stage.failed_checks, readback=self.readback,
                                            ready=stage.ready)
             checks.integration = github.integration
         super().__init__(binding["engine"], self, self, self, checks, observed_at, report)
@@ -377,10 +378,13 @@ class _Preview(delivery._Cycle):
                     self._record(job)
                 return
             if preflight is not None:
-                require(job["action"] == "provision" and (job["packet"]["phase"] == "review"
-                        or (self.config.get("repair_failed_checks")
-                            and job["packet"]["phase"] in ("repair", "test")))
-                        and preflight(), "cannot preview an unverified candidate")
+                phase = job["packet"]["phase"]
+                checks = self.config.get("repair_failed_checks")
+                supplement = self.config.get("review_supplements", {}).get(job["outcome"])
+                allowed = (phase == "review" or (phase == "repair" and checks)
+                           or (phase == "test" and (checks or supplement)))
+                require(job["action"] == "provision" and allowed and preflight(),
+                        "cannot preview an unverified candidate")
             self._intent(job, "reserve")
 
 
@@ -522,6 +526,12 @@ class _Checks:
         self.admitted = {item["id"]: item for item in snapshot["outcomes"]}
         return dict(self.fence(), verified=True, writer=True)
 
+    def supplement_current(self, job):
+        plan = job["packet"]["review_supplement"]
+        pin = self.binding["engine"].get("review_supplements", {}).get(job["outcome"])
+        return (pin and delivery._key(plan) == pin and plan["head"] == job["revision"]
+                and self.stage.supplement_current(plan))
+
     def failure_current(self, job):
         """Recheck the durable failure after reservation at the worker boundary."""
         packet = job["packet"]
@@ -610,7 +620,7 @@ class _Workers(EphemeralWorker):
             require(job["action"] != "provision" or self.room(), "no capacity")
             require(self.permitted(job), "worker authorization revoked")
         except Exception as error:
-            if job["packet"].get("failed_check"):
+            if delivery._guarded(job):
                 raise delivery.BeforeDispatchDenied() from error
             raise
 
@@ -664,6 +674,9 @@ def _scan(registry, document, project, slots):
                 return False
             if (job["action"] in ("provision", "repair") and job["packet"]["phase"] == "repair"
                     and not checks.failure_current(job)):
+                return False
+            if (delivery._guarded(job) and job["packet"]["phase"] == "review"
+                    and not checks.supplement_current(job)):
                 return False
             # Remote checks can outlive a tracker revision or a new hold.
             item, _, _, valid = tracker._issue(key)
