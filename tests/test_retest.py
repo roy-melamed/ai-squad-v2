@@ -189,3 +189,18 @@ class FrozenRetest(unittest.TestCase):
                 break
         self.assertEqual(len(tests), 2)
         self.assertIn("tester", tests[-1]["packet"]["exclude"])
+
+    def test_drift_while_waiting_retires_only_after_readback(self):
+        self.select()
+        self.f.worker.ack_phase = "test"
+        self.f.worker.withhold = True
+        self.scan(3)
+        self.assertEqual(self.results("test")[-1]["status"], "received")
+        self.f.checks.integrated = False
+        self.scan(3)
+        self.assertTrue(self.f.worker.bindings)
+        self.f.worker.withhold = False
+        self.scan(8)
+        self.assertFalse(self.f.worker.bindings)
+        self.assertEqual(len(self.results("test")), 2)
+        self.assertEqual(self.f.tracker.items["issue"]["projection"]["state"], "held")

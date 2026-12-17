@@ -625,7 +625,9 @@ class _Cycle:
                      or packet["generation"] != self.config["generation"])
             if not _terminal(receipt):
                 continue
-            if action in _WORK and (stale or receipt["status"] == "refused"):
+            # Recover a completed retest lease even when a later change to
+            # integration evidence prevents replaying its decision path.
+            if action in _WORK and (stale or receipt["status"] == "refused" or "retest" in packet):
                 if packet["generation"] != self.config["generation"]:
                     # The original grant owns its cleanup authority.
                     continue
