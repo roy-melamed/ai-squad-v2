@@ -325,11 +325,16 @@ class _Preview(delivery._Cycle):
             # Reconstruct only settled publication and review history. The
             # comparison must never request a write token or submit a review.
             checks.publish = checks.attest = self
-            checks.stage = SimpleNamespace(failed_checks=stage.failed_checks, readback=self.readback)
+            checks.stage = SimpleNamespace(failed_checks=stage.failed_checks, readback=self.readback,
+                                           ready=stage.ready)
             checks.integration = github.integration
         super().__init__(binding["engine"], self, self, self, checks, observed_at, report)
 
     def _external(self, item, action, run):
+        if action["action"] == "stage" and action["id"] not in self.jobs:
+            if run and self.checks.stage.ready(action):
+                self._intent(action, "reserve")
+            return None
         require(action["id"] in self.jobs, "new external operation needs separate comparison")
         return super()._external(item, action, False)
 
@@ -596,13 +601,22 @@ class _Workers(EphemeralWorker):
     def available(self, *args):
         return self.room() and super().available(*args)
 
+    def _before(self, job):
+        try:
+            require(job["action"] != "provision" or self.room(), "no capacity")
+            require(self.permitted(job), "worker authorization revoked")
+        except Exception as error:
+            if job["packet"].get("failed_check"):
+                raise delivery.BeforeDispatchDenied() from error
+            raise
+
     def provision(self, job):
-        require(self.room() and self.permitted(job), "provision revoked")
+        self._before(job)
         self.started = True
         return super().provision(job)
 
     def send(self, job, packet):
-        require(self.permitted(job), "send revoked")
+        self._before(job)
         return super().send(job, packet)
 
     def retire(self, job):

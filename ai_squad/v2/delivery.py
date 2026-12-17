@@ -112,6 +112,10 @@ def _terminal(receipt):
     return receipt is not None and receipt["status"] in _TERMINAL
 
 
+class BeforeDispatchDenied(Exception):
+    """The trusted supervisor denied a reservation before invoking any worker."""
+
+
 class _Cycle:
     def __init__(self, config, ledger, tracker, worker, checks, now, report):
         self.config = config
@@ -206,12 +210,32 @@ class _Cycle:
             return
         if not self._record(job):
             return
+        try:
+            if job["packet"].get("failed_check"):
+                if not preflight or not preflight():
+                    raise BeforeDispatchDenied()
+            receipt = invoke(deepcopy(job))
+        except BeforeDispatchDenied:
+            if job["action"] not in ("provision", "repair") or not job["packet"].get("failed_check"):
+                raise
+            # Record the supervisor's own refusal. No worker acknowledgment
+            # or external result is asserted and the reservation cannot replay.
+            receipt = dict(job, status="refused", native_id="local-denial/" + job["id"],
+                           evidence="supervisor/withheld-before-dispatch/" + job["id"])
+            if job["action"] == "repair":
+                binding = job["packet"]["binding"]
+                receipt.update(session=binding["session"], lease=binding["lease"])
+            if not self._observe(job, receipt):
+                raise RuntimeError("unrecorded supervisor refusal")
+            self._hold({"id": job["outcome"]}, "check changed after reservation")
+            return
+        except Exception:
+            self.report["sent"].append(job["id"])
+            self.report["errors"].append(job["id"] + ": uncertain " + job["action"])
+            self._hold({"id": job["outcome"]}, job["action"] + " receipt unresolved")
+            return
         self.report["sent"].append(job["id"])
         try:
-            if job["packet"].get("failed_check") and (not preflight or not preflight()):
-                self._hold({"id": job["outcome"]}, "check changed after reservation")
-                return
-            receipt = invoke(deepcopy(job))
             if not self._observe(job, receipt):
                 self._hold({"id": job["outcome"]}, job["action"] + " receipt unresolved")
         except Exception:
@@ -460,7 +484,8 @@ class _Cycle:
                             binding=binding)
             self._effect(job, lambda reserved: self.worker.send(reserved, reserved["packet"]),
                          preflight=preflight)
-        if changed:
+        observed = self.jobs.get(job["id"], (None, None))[1] or {}
+        if changed or observed.get("native_id") == "local-denial/" + job["id"]:
             # A provisioned worker whose input changed has no work receipt.
             # Retire that exact unused lease without dispatching a replacement.
             if provision is not None:
@@ -562,6 +587,16 @@ class _Cycle:
                     # The original grant owns its cleanup authority.
                     continue
                 original = {**item, "revision": packet["input_revision"], "criterion": job["criterion"]}
+                if (action == "repair" and packet.get("failed_check")
+                        and receipt["native_id"] == "local-denial/" + job["id"]):
+                    # The adapter knows only the provision. Reuse its retirement
+                    # identity even after restart between denial and cleanup.
+                    binding = packet["binding"]
+                    provision, = [prior for prior, result in records
+                                  if prior["action"] == "provision" and result
+                                  and result.get("binding") == binding]
+                    job = dict(provision, worker=binding["worker"],
+                               packet=dict(provision["packet"], binding=binding))
                 if self._retirement(original, job, run):
                     return True
             if action == "provision" and stale and receipt["status"] == "pass":

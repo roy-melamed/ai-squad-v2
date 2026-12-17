@@ -160,6 +160,25 @@ class Correction(unittest.TestCase):
         self.assertEqual([j["action"] for j in self.f.worker.calls].count("repair"), 1)
         self.assertFalse(self.records("stage"))
 
+        self.assertFalse(self.f.worker.bindings)
+        self.assertFalse([j for j in self.f.ledger.pending() if j["action"] == "repair"])
+
+    def test_rejected_provision_releases_capacity(self):
+        reserve = self.f.ledger.reserve
+        def after(job):
+            result = reserve(job)
+            if job["action"] == "provision" and job["packet"].get("failed_check"):
+                self.gate.failures.clear()
+            return result
+        with patch.object(self.f.ledger, "reserve", after):
+            self.scan()
+        self.assertFalse(self.f.worker.bindings)
+        self.assertFalse([j for j in self.f.ledger.pending() if j["action"] == "provision"])
+        denied = [r for j, r in self.f.ledger.rows() if j["action"] == "provision"
+                  and j["packet"].get("failed_check")]
+        self.assertEqual([r["status"] for r in denied], ["refused"])
+        self.assertTrue(denied[0]["native_id"].startswith("local-denial/"))
+
     def test_second_correction_rechecks_original_failure_and_retains_verdict(self):
         from ai_squad.v2.delivery_service import _Checks
         self.f.config["max_repairs"] = 3
@@ -204,6 +223,12 @@ class Correction(unittest.TestCase):
             preview.recover()
         self.assertEqual([(op["action"], op["disposition"]) for op in preview.operations["issue"]],
                          [("stage", "readback")])
+
+        before = [(j, r) for j, r in self.f.ledger.rows() if j["action"] != "stage"]
+        with patch.object(stage.ProtectedStage, "ready", return_value=False):
+            preview = _Preview(binding, 1, before, db)
+            self.assertIsNone(preview._external({}, self.records("stage")[0], True))
+            self.assertFalse(preview.operations)
 
     def test_read_error_retires_unused_worker(self):
         for _ in range(20):
