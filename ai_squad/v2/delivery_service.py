@@ -607,7 +607,7 @@ class _Checks:
             if (not pin or packet["retest"] != pin or not any(
                     j["action"] == "test" and r and r["status"] == "fail"
                     and j["outcome"] == item["id"] and j["criterion"] == item["criterion"]
-                    and j["packet"]["integration"] == packet["integration"]
+                    and digest(j["packet"]["integration"]) == digest(packet["integration"])
                     and j["packet"]["attempt"] + 1 == packet["attempt"]
                     and "retest" not in j["packet"] and r["evidence"] in packet["references"]
                     and delivery._key(j, r) == pin for j, r in self.ledger.rows())):
@@ -623,7 +623,8 @@ class _Checks:
             if len(approvals) != 1:
                 return False
             review = dict(review, attested=True, evidence=approvals[0]["evidence"])
-        return self.integration(self.binding["engine"], item, proof["revision"], review) == proof
+        current = self.integration(self.binding["engine"], item, proof["revision"], review)
+        return digest(current) == digest(proof)
 
 
 class _Workers(EphemeralWorker):

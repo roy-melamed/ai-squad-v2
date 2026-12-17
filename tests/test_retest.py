@@ -126,10 +126,18 @@ class FrozenRetest(unittest.TestCase):
         check.integration = self.f.checks.integration
         retest = self.results("test")[-1]
         self.assertTrue(check.proof_current(retest))
+        projection = self.results("project")[-1]
+        self.assertTrue(check.proof_current(projection))
+        with patch.dict(retest["packet"]["integration"], protected=1):
+            self.assertFalse(check.proof_current(retest))
+        with patch.object(check, "integration", return_value=dict(retest["packet"]["integration"], verified=1)):
+            self.assertFalse(check.proof_current(projection))
+            self.assertFalse(check.proof_current(retest))
         with patch.dict(retest["packet"], references=[]):
             self.assertFalse(check.proof_current(retest))
         self.f.config["frozen_retests"].clear()
         self.assertFalse(check.proof_current(retest))
+        self.assertFalse(check.proof_current(projection))
 
     def test_retest_only_preview_matches_live_reservation(self):
         import sqlite3
@@ -160,3 +168,24 @@ class FrozenRetest(unittest.TestCase):
         provision = self.results("provision")[-1]
         self.assertEqual(provision["id"], preview.reservations["issue"][0]["id"])
         self.assertEqual(provision["packet"]["retest"], self.pin)
+
+    def test_ordinary_repair_still_excludes_prior_tester(self):
+        import test_delivery as flow
+        f = flow.DeliveryTests()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        f.config["max_repairs"] = 2
+        send = f.worker.send
+        def fail(job, packet):
+            result = send(job, packet)
+            if job["action"] == "test":
+                result["status"] = "fail"
+            return result
+        f.worker.send = fail
+        for _ in range(25):
+            f.scan()
+            tests = [j for j in f.worker.calls if j["action"] == "provision" and j["packet"]["phase"] == "test"]
+            if len(tests) == 2:
+                break
+        self.assertEqual(len(tests), 2)
+        self.assertIn("tester", tests[-1]["packet"]["exclude"])

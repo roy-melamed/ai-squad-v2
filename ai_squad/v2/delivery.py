@@ -845,7 +845,7 @@ class _Cycle:
             principal = job["packet"]["binding"]["principal"]
             if phase == "repair":
                 authors.add(principal)
-            if phase not in ("assess", "test"):
+            if phase != "assess":
                 producers.add(principal)
             if phase in ("review", "test"):
                 verifiers.add(principal)
@@ -862,6 +862,9 @@ class _Cycle:
                                         "bounded correction exhausted",
                                         "frozen retest failed, reconcile new protected baseline")
                                     for j, _ in self._records(item, "investigation"))):
+                        # An independent tester can use a fresh lease for this
+                        # same build only. All other producer exclusions stand.
+                        producers.remove(principal)
                         original_proof = _encode(integration)
                         retest = pin
                         attempt += 1
