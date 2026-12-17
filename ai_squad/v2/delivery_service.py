@@ -516,13 +516,28 @@ class _Checks:
     def failure_current(self, job):
         """Recheck the durable failure after reservation at the worker boundary."""
         packet = job["packet"]
-        if not packet.get("failed_check"):
-            return not (packet.get("references") and
-                        packet["references"][-1].startswith("check-failure/"))
-        if not self.binding["engine"].get("repair_failed_checks"):
+        # Derive the obligation from ordered durable history. A failed
+        # correction appends a verdict but cannot erase the original failure.
+        rows = {j["id"]: (j, r) for j, r in self.ledger.rows()}
+        required = None
+        for prior, result in rows.values():
+            if prior["id"] == job["id"]:
+                break
+            if (prior["outcome"] != job["outcome"] or prior["criterion"] != job["criterion"]
+                    or prior["packet"]["generation"] != packet["generation"]
+                    or prior["packet"]["input_revision"] != packet["input_revision"]):
+                continue
+            if prior["action"] == "check-failure":
+                required = prior["id"]
+            elif prior["action"] == "repair" and result and result["status"] == "pass":
+                required = None
+        else:
             return False
-        rows = dict((j["id"], (j, r)) for j, r in self.ledger.rows())
-        marker, receipt = rows[packet["failed_check"]]
+        if required is None:
+            return "failed_check" not in packet
+        if packet.get("failed_check") != required or not self.binding["engine"].get("repair_failed_checks"):
+            return False
+        marker, receipt = rows[required]
         action = marker["packet"]["stage_job"]
         proof = marker["packet"]["proof"]
         reference = "check-failure/" + marker["id"] + "/" + delivery._key(proof)

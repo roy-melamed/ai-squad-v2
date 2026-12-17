@@ -181,6 +181,11 @@ class Correction(unittest.TestCase):
         self.assertTrue(checks.failure_current(job))
         self.gate.failures.clear()
         self.assertFalse(checks.failure_current(job))
+        self.gate.failures.add("fixed-1")
+        del job["packet"]["failed_check"]
+        self.assertFalse(checks.failure_current(job))
+        job["packet"]["references"].clear()
+        self.assertFalse(checks.failure_current(job))
 
     def test_shadow_retains_uncertain_merge_as_readback(self):
         from ai_squad.v2.delivery_service import _Preview
