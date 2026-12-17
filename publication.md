@@ -1,0 +1,66 @@
+# Opt-in repair publication
+
+`Publisher(github, engine, policy, permitted)` is a trusted publication adapter.
+The supervisor supplies an exact `publish` job reserved once in the ledger,
+with worker `publication`, candidate SHA as `revision`, original stage
+baseline as `packet.input_revision`, and the terminal verified repair receipt
+as `packet.repair`. The current project, repository, generation, issue,
+criterion, stable reservation and worker binding must agree. Publication
+supplies one open pull request for independent review. Review, integration,
+testing, human acceptance and release retain their separate gates.
+
+`ready(job)` reads the checkout, verifies the writer and stage, and checks
+that the branch and PR are absent. `submit(job, current)` rechecks local
+package bytes, scope, writer and stage and runs the pinned scanner before
+each write. The last callbacks before each write are `current()` and
+`permitted(job)`, both of which must return exactly `True`. A successful
+submission returns a receipt only after independent native readback.
+The dispatcher must direct every previously attempted reservation to
+`readback(job)`. An incomplete Git object sequence, ref creation or PR
+creation can require reconciliation.
+
+## Private policy
+
+| Field | Required value |
+| --- | --- |
+| `author` | Dedicated publisher's verified numeric GitHub user ID. It must differ from configured reviewers. |
+| `credential`, `credential_sha256` | Absolute private JSON token file and its exact-byte SHA-256. Use a separate repo-scoped publisher credential with content and pull request write permissions. The authenticated repository listing must contain exactly the configured repository, and the write account must have push access without admin rights. |
+| `checkouts` | Absolute private checkout parent for the trusted command worker's source-only repair packages and provenance records. |
+| `scanner` | `{"path":"/private/bin/publication-scan","sha256":"<executable digest>"}`. Use a separately trusted scanner under deployment isolation. |
+| `routes` | Outcome keys mapped to objects containing exactly `criterion`, `base`, `prefix`, `worker`, `principal`, `paths` and `max_bytes`. The baseline is the original stage SHA. The branch is `prefix + candidate SHA`. Use the same prefix as the protected stage adapter. The worker and principal pin the verified repair binding. The explicitly listed tracked paths and aggregate bytes bound what can leave the checkout. |
+
+The scanner gets JSON on stdin with `project`, `outcome`, `revision`,
+`reservation` and `package`. The package includes the exact base tree,
+base64 changed blobs, tree entries and fixed commit metadata. Its response
+contains exactly `{"approved":true,"digest":"<dispatch.digest of input>"}`
+on success. The scanner must enforce the project's source, secret and
+private-data policy on this exact payload. Run it under independently
+enforced isolation with no publisher token, worker credentials or unnecessary
+network or filesystem access. The launcher supplies an empty environment.
+A scanner exit, digest mismatch or refusal prevents the pending write.
+
+## Supported publication
+
+The package must be a private, clean source-only command-worker checkout.
+Its deterministic package directory and provenance record must match the
+approved repair. The commit is a direct single child of the configured
+stage baseline, with the command worker's fixed attribution and message,
+matching UTC author and committer timestamps, and only modifications to
+the allowed tracked text files. Mode changes, additions, deletions, symlinks,
+non-UTF-8 source and out-of-scope paths are rejected.
+
+GitHub Git Data requests create content-addressed objects. The adapter
+requires the exact tree and commit SHA responses and reads the remote commit
+before attempting a create-only branch request. It then creates one PR
+against protected `stage` in the same repository. No ref update, force
+operation or branch deletion is available. If GitHub serializes a commit
+differently, the operation stops before ref creation. A timeout may leave
+objects or a branch in place. A later scan performs readback only and
+preserves the local checkout.
+
+Readback checks the exact ref, open PR, reservation marker, author, both
+repository IDs, head and base revisions, and freshly protected stage.
+The returned evidence is the verified PR URL. Installation, identity setup,
+scanner qualification, live API interoperability and activation require
+separate verification. The tests use local temporary Git repositories,
+a scripted scanner and injected transports.

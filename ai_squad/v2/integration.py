@@ -55,6 +55,10 @@ class _NotFound(ConnectionError):
 
 
 def _read(path, credential):
+    return _request("GET", path, credential)
+
+
+def _request(method, path, credential, body=None):
     _require(os.path.isabs(credential))
     with os.fdopen(os.open(credential, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
         mode = os.fstat(file.fileno())
@@ -62,16 +66,22 @@ def _read(path, credential):
                  and not mode.st_mode & 0o077)
         token = json.load(file)["token"]
         _require(re.fullmatch(r"[A-Za-z0-9_.-]+", token))
+    return _token_request(method, path, token, body)
+
+
+def _token_request(method, path, token, body=None, *, success=200):
+    _require(re.fullmatch(r"[A-Za-z0-9_.-]+", token))
     connection = HTTPSConnection("api.github.com", timeout=5)
     try:
-        connection.request("GET", path, headers={
+        connection.request(method, path, body=None if body is None else json.dumps(body), headers={
+            "Content-Type": "application/json",
             "Accept": "application/vnd.github+json", "User-Agent": "ai-squad-v2",
             "Authorization": "Bearer " + token, "Cache-Control": "no-cache",
         })
         response = connection.getresponse()
         if response.status == 404:
             raise _NotFound()
-        _require(response.status == 200 and not response.getheader("Link"))
+        _require(response.status == success and not response.getheader("Link"))
         data = response.read(8_000_001)
         _require(len(data) <= 8_000_000)
         return json.loads(data)
@@ -220,7 +230,7 @@ class GitHubIntegration:
                 self.last_reason = "Protected integration could not be verified"
             return None
 
-    def _verify(self, config, outcome, candidate, review):
+    def _context(self, config, outcome, candidate, review):
         p = self.policy
         packet = review["packet"]
         binding = packet["binding"]
@@ -244,6 +254,11 @@ class GitHubIntegration:
         _require(match)
         number, ident = map(int, match.groups())
         pull = f"{self.root}/pulls/{number}"
+        return principal, head, base, url, number, ident, pull
+
+    def _verify(self, config, outcome, candidate, review):
+        p = self.policy
+        principal, head, base, url, number, ident, pull = self._context(config, outcome, candidate, review)
         pr = self.get(pull)
         frozen = _sha(pr["merge_commit_sha"])
         merged = _time(pr["merged_at"])

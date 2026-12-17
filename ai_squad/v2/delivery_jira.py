@@ -124,7 +124,8 @@ _ACTIVE_PHASES = ("assess", "repair", "review", "test")
 
 
 class DeliveryJira:
-    def __init__(self, config, *, authorize=None, ledger=None, authorize_comment=None):
+    def __init__(self, config, *, authorize=None, ledger=None, authorize_comment=None, predecessors=None):
+        self.predecessors = predecessors or {}
         self.ledger = ledger
         self.authorize_comment = authorize_comment
         self.reader = _Reader(config)
@@ -143,10 +144,12 @@ class DeliveryJira:
                and set(c["roles"].values()) <= c["owners"].keys()
                and [alias for alias, role in c["roles"].items()
                     if role == c["roles"][c["human"]]] == [c["human"]], "unsafe delivery mapping")
-        if "active_by_phase" in c:
-            phases = c["active_by_phase"]
+        for field, allowed in (("active_by_phase", _ACTIVE_PHASES), ("queued_by_phase", ("review", "test"))):
+            if field not in c:
+                continue
+            phases = c[field]
             targets = c["active"].keys() - set(c["human_only"]) - c["excluded"].keys()
-            _check(isinstance(phases, dict) and phases.keys() <= set(_ACTIVE_PHASES)
+            _check(isinstance(phases, dict) and phases.keys() <= set(allowed)
                    and all(isinstance(target, str) and target in targets
                            and target != c["states"]["acceptance"] for target in phases.values()),
                    "unsafe active phase mapping")
@@ -168,6 +171,8 @@ class DeliveryJira:
                                   "human", "roles", "owners", "field", "states", "active")]
         if "active_by_phase" in c:
             binding.append({"active_by_phase": c["active_by_phase"]})
+        if "queued_by_phase" in c:
+            binding.append({"queued_by_phase": c["queued_by_phase"]})
         route = c["routes"][key]
         payload = digest([binding, key, route, token, lines])
         return hmac.digest(self.secret, payload.encode(), "sha256").hex()
@@ -183,16 +188,25 @@ class DeliveryJira:
         tokens = set()
         projection = marker = None
         replies = []
+        predecessor = self.predecessors.get(key)
+        archived = iter(predecessor["markers"] if predecessor else ())
+        pending = next(archived, None)
         for comment in comments:
             lines = comment["text"].split("\n")
             if comment["author"] == "agents" and (lines[-1].startswith("Delivery · ")
                                                     or lines[0].startswith("State · ")):
                 _check(lines[-1].startswith("Delivery · "), "missing delivery signature")
                 token, signature = lines[-1].removeprefix("Delivery · ").split(" ")
-                _check(comment["plain"] and token not in tokens
-                       and hmac.compare_digest(self._signature(key, token, lines[:-1]), signature),
-                       "untrusted delivery history")
+                _check(comment["plain"] and token not in tokens, "untrusted delivery history")
                 tokens.add(token)
+                if pending is not None:
+                    _check(comment["id"] == pending["id"] and digest(comment) == pending["evidence"]
+                           and token == pending["token"] and _decode(lines[:-1]) == pending["projection"],
+                           "changed predecessor history")
+                    pending = next(archived, None)
+                    continue
+                _check(hmac.compare_digest(self._signature(key, token, lines[:-1]), signature),
+                       "untrusted delivery history")
                 # A new marker closes the prior reply window. Keep its verified replies
                 # visible so the engine can revoke a changed or deleted decision.
                 projection, marker = _decode(lines[:-1]), comment
@@ -206,6 +220,7 @@ class DeliveryJira:
                         replies.append(dict(id=comment["id"], author=self.config["human"],
                                             verified=True, question=question,
                                             revision=revision, decision=decision))
+        _check(pending is None, "missing predecessor history")
         return projection, marker, replies
 
     def _source(self, key, fields, comments):
@@ -234,8 +249,15 @@ class DeliveryJira:
         owner = reader._owner(fields)
         account = "human" if owner == c["roles"][c["human"]] else "agents"
         status = fields["status"]["id"]
-        expected_owner = c["roles"][projection["owner"]] if projection else route["owner"]
-        expected_state = self._status(projection) if projection else route["status"]
+        predecessor = self.predecessors.get(key)
+        if projection is None and predecessor:
+            _check(predecessor["issue"] == route["id"], "foreign predecessor issue")
+            tail = predecessor["markers"][-1]["projection"]
+            expected_owner = predecessor["jira"]["roles"][tail["owner"]]
+            expected_state = self._status(tail, predecessor["jira"])
+        else:
+            expected_owner = c["roles"][projection["owner"]] if projection else route["owner"]
+            expected_state = self._status(projection) if projection else route["status"]
         valid = (owner == expected_owner and status == expected_state
                  and status not in c["human_only"] and fields["status"]["name"] == c["active"][status]
                  and fields["status"].get("statusCategory", {}).get("key") in ("new", "indeterminate")
@@ -280,16 +302,19 @@ class DeliveryJira:
         return dict(project=c["project"], repository=c["repository"], complete=True,
                     watermark=digest(outcomes), outcomes=outcomes)
 
-    def _status(self, projection):
+    def _status(self, projection, config=None):
+        config = self.config if config is None else config
         state = projection["state"]
         _check(state in ("active", "decision", "held", "open", "investigation", "acceptance", "accepted"),
                "unknown projection")
-        if state == "active" and "active_by_phase" in self.config:
+        if state == "open" and projection["next_action"] in config.get("queued_by_phase", {}):
+            return config["queued_by_phase"][projection["next_action"]]
+        if state == "active" and "active_by_phase" in config:
             phase = projection["next_action"]
             _check(phase in _ACTIVE_PHASES, "unknown active work phase")
-            return self.config["active_by_phase"].get(phase, self.config["states"]["active"])
+            return config["active_by_phase"].get(phase, config["states"]["active"])
         # Even after a decision the native approval transition remains human-only.
-        return self.config["states"]["acceptance" if state == "accepted" else state]
+        return config["states"]["acceptance" if state == "accepted" else state]
 
     def _validate(self, job):
         c, key, packet = self.config, job["outcome"], job["packet"]

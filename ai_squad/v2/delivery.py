@@ -14,7 +14,7 @@ from .live_ledger import Ledger
 _TERMINAL = ("pass", "fail", "refused")
 _WORK = ("assess", "repair", "review", "test")
 _LOCAL = ("freeze", "input", "decision", "investigation", "policy-hold")
-_ACTIONS = (*_WORK, "provision", "retire", "project")
+_ACTIONS = (*_WORK, "provision", "retire", "project", "stage", "publish", "attest")
 
 
 def _encode(value):
@@ -167,6 +167,9 @@ class _Cycle:
         if not isinstance(receipt, dict):
             return False
         if receipt.get("status") == "pass":
+            if action == "stage" and not _matches(receipt, {"verified": True, "protected": True,
+                                                            "baseline": packet["input_revision"]}):
+                return False
             if action == "provision":
                 binding = receipt.get("binding")
                 if (not _binding(binding, self.config, packet["phase"], packet["exclude"])
@@ -216,6 +219,8 @@ class _Cycle:
             if job["action"] in _LOCAL or _terminal(receipt):
                 continue
             adapter = self.tracker if job["action"] == "project" else self.worker
+            if job["action"] in ("stage", "publish", "attest"):
+                adapter = getattr(self.checks, job["action"], None)
             try:
                 if self._observe(job, adapter.readback(deepcopy(job))):
                     continue
@@ -422,6 +427,23 @@ class _Cycle:
             self._effect(action, self.worker.retire)
         return "retire" if previous is None or not _terminal(previous[1]) else "held"
 
+    def _external(self, item, action, run):
+        """One reservation per effect. A lost result only permits readback."""
+        prior = self.jobs.get(action["id"])
+        if prior:
+            if prior[0] == action and prior[1] and prior[1]["status"] == "pass":
+                return prior[1]
+            return None
+        adapter = getattr(self.checks, action["action"])
+        if run and adapter.ready(action):
+            def current():
+                page = deepcopy(self.tracker.read())
+                return (_snapshot(page, self.config).get(item["id"]) == item
+                        and _authorized(self.checks, self.config, page))
+
+            self._effect(action, lambda reserved: adapter.submit(reserved, current))
+        return None
+
     def _proof(self, item, candidate, review):
         try:
             proof = self.checks.integration(
@@ -441,6 +463,13 @@ class _Cycle:
             if (not _matches(manifest, {"head": candidate, "baseline": proof["baseline"],
                                         "frozen": proof["frozen"]})
                     or proof.get("digest") != sha256(_encode(manifest).encode()).hexdigest()):
+                return None
+        if getattr(self.checks, "stage", None) is not None:
+            prior = [(job, receipt) for job, receipt in self._records(item, "stage")
+                     if job["packet"]["review"] == review]
+            if len(prior) != 1 or not _matches(prior[0][1], {"status": "pass",
+                                                             "native_id": proof["frozen"],
+                                                             "digest": proof.get("digest")}):
                 return None
         return proof
 
@@ -545,9 +574,16 @@ class _Cycle:
         producers = set()
         verifiers = set()
         phase, attempt, last, review = "assess", 0, None, None
+        published = None
         while True:
             integration = None
             if phase == "test":
+                if getattr(self.checks, "stage", None) is not None:
+                    action = self._job(item, "stage", candidate, "integration", review["id"], review=review)
+                    if not self._external(item, action, run):
+                        waiting = ("protected stage readback" if action["id"] in self.jobs else
+                                   "await independent approval and current protected checks")
+                        return view("held", waiting, candidate=candidate, last=last)
                 integration = self._proof(item, candidate, review)
                 if integration is None:
                     return view("held", "current CI and protected integration", candidate=candidate, last=last)
@@ -604,10 +640,25 @@ class _Cycle:
             if phase == "repair":
                 candidate = receipt["candidate"]
                 revisions.append(candidate)
+                if getattr(self.checks, "publish", None) is not None:
+                    action = self._job(item, "publish", candidate, "publication", job["id"], repair=receipt)
+                    published = self._external(item, action, run)
+                    if not published:
+                        return view("held", "verify publication of repair", candidate=candidate, last=last)
+                    references.append(published["evidence"])
                 phase = "review"
                 continue
             if phase == "review":
                 review = receipt
+                if getattr(self.checks, "attest", None) is not None:
+                    action = self._job(item, "attest", candidate, "review-submission", job["id"],
+                                       published=published, review=receipt)
+                    submitted = self._external(item, action, run)
+                    if not submitted:
+                        return view("held", "independent review readback", candidate=candidate, last=last)
+                    last = submitted["evidence"]
+                    references.append(last)
+                    review = {**receipt, "evidence": last}
                 phase = "test"
                 continue
             if phase == "test" and _encode(job["packet"]["integration"]) != _encode(integration):

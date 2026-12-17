@@ -12,7 +12,7 @@ import stat
 import sys
 import time
 
-from . import delivery, intake, service
+from . import delivery, intake, service, successor
 from .broker import run_cycle
 from .delivery import DeliveryLedger, scan_once
 from .delivery_jira import DeliveryJira
@@ -90,10 +90,10 @@ def _live(folder):
         return db.execute("SELECT count(*) FROM leases WHERE live=1").fetchone()[0]
 
 
-def history(state, binding):
-    """Preserve earlier holds and decisions even across changes in route membership."""
+def _archives(state, binding):
+    """Read older immutable generation manifests and journals."""
     current = _folder(state, binding)
-    records, holds = {}, set()
+    archives = {}
     for folder in state.glob("delivery-*"):
         if folder == current:
             continue
@@ -103,14 +103,29 @@ def history(state, binding):
                 and manifest["project"] == state.name and not _live(folder),
                 "unsettled or foreign generation")
         rows = _rows(folder, state.name)
-        holds.update(manifest["holds"])
-        # An earlier question, decision or attempted delivery is not a new trigger.
+        holds = set(manifest["holds"])
         holds.update(job["outcome"] for job, _ in rows if job["action"] not in ("freeze", "input"))
-        records[folder.name] = digest([manifest, rows])
+        archives[manifest["generation"]] = manifest, rows, holds
+    return archives
+
+
+def _history(archives):
+    records = {"delivery-" + generation: digest([manifest, rows])
+               for generation, (manifest, rows, _) in archives.items()}
+    holds = {key for _, _, keys in archives.values() for key in keys}
     return digest(records) if records else None, holds
 
 
+def history(state, binding):
+    """Preserve earlier holds and decisions even across changes in route membership."""
+    return _history(_archives(state, binding))
+
+
 def _verify(state, binding):
+    return _verification(state, binding)[0]
+
+
+def _verification(state, binding):
     engine, jira = binding["engine"], binding["jira"]
     project = state.name
     require(all(adapter[key] == engine[key]
@@ -120,6 +135,25 @@ def _verify(state, binding):
             and engine["approval"] == binding["prd"]["sha256"]
             and engine["capacity"] == binding["worker"]["capacity"]
             and set(binding["holds"]) == set(jira["holds"]), "crossed delivery binding")
+    if "publication" in binding or "review_app" in binding:
+        from .publication import Publisher
+        from .reviewer import ReviewSubmission
+        github = GitHubIntegration(binding["github"])
+        publish = Publisher(github, engine, binding["publication"], None)
+        review = ReviewSubmission(github, engine, binding["review_app"], None)
+        require(binding["stage"]["author"] == publish.policy["author"] == review.policy["author"]
+                and binding["stage"]["routes"] == {
+                    k: {field: route[field] for field in ("base", "criterion", "prefix")}
+                    for k, route in publish.policy["routes"].items()
+                }, "unbound publication or review")
+    if "stage" in binding:
+        from .stage import ProtectedStage
+        stage = ProtectedStage(GitHubIntegration(binding["github"]), engine, binding["stage"], None)
+        for key, route in stage.policy["routes"].items():
+            target = jira["routes"][key]
+            require(target["authorized"] is True and key not in binding["holds"]
+                    and target["revision"] == route["base"] and target["criterion"] == route["criterion"],
+                    "unbound stage route")
     diagnostics = engine.get("diagnostics", [])
     require(isinstance(diagnostics, list) and all(isinstance(key, str) and key in jira["routes"]
                                                   for key in diagnostics),
@@ -131,23 +165,44 @@ def _verify(state, binding):
     require(queue["project"] == project and not queue["unresolved_operations"]
             and queue["checkpoint"] == binding["checkpoint"], "legacy checkpoint changed")
     previous = _rows(state, project)
-    prior, holds = history(state, binding)
-    holds.update(queue["pending_items"])
-    holds.update(job["outcome"] for job, receipt in previous
-                 if not receipt or receipt["status"] not in ("pass", "fail"))
+    archives = _archives(state, binding)
+    prior, holds = _history(archives)
+    unresolved = set(queue["pending_items"])
+    unresolved.update(job["outcome"] for job, receipt in previous
+                      if not receipt or receipt["status"] not in ("pass", "fail"))
+    plans, enrollment = binding.get("successors", {}), binding.get("intake", {})
+    require(isinstance(plans, dict) and isinstance(enrollment, dict)
+            and plans.keys() <= jira["routes"].keys()
+            and not plans.keys() & enrollment.keys(), "invalid successor binding")
     require(digest(previous) == binding["predecessor"] and prior == binding.get("history")
-            and holds <= set(jira["holds"]), "previous delivery or hold changed")
-    return _intake_holds(state, binding, previous, holds)
+            and (holds | unresolved) <= set(jira["holds"]) | plans.keys(),
+            "previous delivery or hold changed")
+    bridges = {}
+    for key, pin in plans.items():
+        try:
+            generation, bridge = successor.verify(key, pin, binding, archives)
+            aliases = {name for name, ident in binding.get("predecessor_issues", {}).items()
+                       if ident == bridge["issue"]}
+            other = unresolved | {item for old_generation, (_, _, keys) in archives.items()
+                                  if old_generation != generation for item in keys}
+            require(not ({key} | aliases) & other, "other history remains held")
+            bridges[key] = bridge
+        except (ValueError, OSError, KeyError, TypeError, AttributeError, RecursionError):
+            continue
+    held = _intake_holds(state, binding, previous, (holds | unresolved | plans.keys()) - bridges.keys(),
+                         successors=bridges)
+    return held, {key: bridge for key, bridge in bridges.items() if key not in held}
 
 
-def _issue_ids(binding, previous, guarded, *, strict):
+def _issue_ids(binding, previous, guarded, *, strict, successors):
     """Index durable predecessor facts independently of the current Jira keys."""
     routes = binding["jira"]["routes"]
     current = {key: route["id"] for key, route in routes.items()}
     ids = list(current.values())
     require(all(isinstance(ident, str) and re.fullmatch("[1-9][0-9]*", ident) for ident in ids)
             and len(set(ids)) == len(ids), "duplicate or invalid current issue identity")
-    by_key, incomplete = {}, set()
+    by_key = {key: {bridge["issue"]} for key, bridge in successors.items()}
+    incomplete = set()
     for job, _ in previous:
         key, ident = job["outcome"], job["packet"].get("issue")
         if not isinstance(ident, str) or not re.fullmatch("[1-9][0-9]*", ident):
@@ -170,11 +225,11 @@ def _issue_ids(binding, previous, guarded, *, strict):
     return current, by_key, by_id, incomplete
 
 
-def _intake_holds(state, binding, previous, guarded=()):
+def _intake_holds(state, binding, previous, guarded=(), *, successors=None):
     jira = binding["jira"]
     entries = binding.get("intake", {})
     require(isinstance(entries, dict), "invalid intake binding")
-    strict = "intake" in binding or "predecessor_issues" in binding
+    strict = any(key in binding for key in ("intake", "predecessor_issues", "successors"))
     reasons = private(state / "last.json") if os.path.lexists(state / "last.json") else {}
     waiting = {key for key, reason in reasons.items()
                if reason in ("awaiting new evidence", "already reserved")}
@@ -187,7 +242,10 @@ def _intake_holds(state, binding, previous, guarded=()):
             and set(archived) <= declared - jira["routes"].keys(), "invalid archived holds")
     require(legacy_holds <= declared, "previous delivery or hold changed")
     guarded = set(guarded) | legacy_holds | declared | set(archived)
-    current, by_key, by_id, incomplete = _issue_ids(binding, previous, guarded | waiting, strict=strict)
+    successors = successors or {}
+    current, by_key, by_id, incomplete = _issue_ids(
+        binding, previous, guarded | waiting, strict=strict, successors=successors,
+    )
     enrolled = entries.keys()
     require(enrolled <= current.keys() | by_key.keys() | guarded | waiting,
             "unbound intake route")
@@ -197,6 +255,8 @@ def _intake_holds(state, binding, previous, guarded=()):
         if (old_keys - {key} or by_key.get(key, {ident}) != {ident}
                 or key in guarded or key in incomplete):
             blocked.add(key)
+            continue
+        if key in successors:
             continue
         if "intake" not in binding:
             if key in waiting:
@@ -297,7 +357,7 @@ def _inventory(state, binding):
 def propose(state, binding, observed_at):
     """Compute initial decisions at a fixed observation time. Never export these as predecessor evidence."""
     require(type(observed_at) is int and observed_at >= 0, "invalid observation time")
-    blocked = _verify(state, binding)
+    blocked, bridges = _verification(state, binding)
     GitHubIntegration(binding["github"])
     require(all(service.file_hash(p["executable"]) == p["sha256"]
                 for p in binding["worker"]["profiles"]), "changed worker")
@@ -309,7 +369,7 @@ def propose(state, binding, observed_at):
         require(not _live(folder) and all(
             job["packet"]["generation"] == binding["engine"]["generation"] for job, _ in rows
         ), "active or foreign generation requires reconciliation")
-    tracker = DeliveryJira(binding["jira"])
+    tracker = DeliveryJira(binding["jira"], predecessors=bridges)
     page = tracker.read()
     engine = binding["engine"]
     outcomes = delivery._snapshot(page, engine)
@@ -334,7 +394,7 @@ def propose(state, binding, observed_at):
         view = preview.report["outcomes"][key]
         item["decision"] = dict(state=view["state"], owner=view["owner"], candidate=view["candidate"],
                                 next_action=view["next_action"], operations=preview.operations.get(key, []))
-    require(blocked == _verify(state, binding), "intake evidence changed during comparison")
+    require((blocked, bridges) == _verification(state, binding), "intake evidence changed during comparison")
     require(rows == (_rows(folder, state.name) if os.path.lexists(folder) else []),
             "delivery journal changed during comparison")
     return dict(project=state.name, repository=engine["repository"], generation=engine["generation"],
@@ -452,8 +512,12 @@ def _scan(registry, document, project, slots):
             require(_grant(state, binding, registry, document) == grant, "grant changed")
             return grant
 
+        _, bridges = _verification(state, binding)
+
         def intake_holds():
-            return _verify(state, binding)
+            held, current = _verification(state, binding)
+            return held | {key for key in current.keys() | bridges.keys()
+                           if current.get(key) != bridges.get(key)}
 
         def permitted(job):
             key = job["outcome"]
@@ -493,7 +557,7 @@ def _scan(registry, document, project, slots):
                     and evidence == tracker.comment_authorization(job) and permitted(job))
 
         tracker = DeliveryJira(binding["jira"], authorize=permitted, ledger=ledger,
-                               authorize_comment=follow_on)
+                               authorize_comment=follow_on, predecessors=bridges)
         recovery_errors = 0
         for job in ledger.pending():
             if job["action"] == "project":
@@ -503,6 +567,14 @@ def _scan(registry, document, project, slots):
                     # The original reservation remains unknown until independent readback.
                     recovery_errors += 1
         checks = _Checks(binding, ledger, fence)
+        if "publication" in binding:
+            from .publication import Publisher
+            from .reviewer import ReviewSubmission
+            checks.publish = Publisher(checks.github, engine, binding["publication"], permitted)
+            checks.attest = ReviewSubmission(checks.github, engine, binding["review_app"], permitted)
+        if "stage" in binding:
+            from .stage import ProtectedStage
+            checks.stage = ProtectedStage(checks.github, engine, binding["stage"], permitted)
         def read():
             page = tracker.read()
             blocked = intake_holds()

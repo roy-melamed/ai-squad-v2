@@ -23,3 +23,16 @@ report receipts, and a pinned plan with material evidence for the new exact
 candidate or criterion. Preserve existing holds and decisions. Compare the
 new operation read-only and retain differences for independent review. The
 separate activation decision still applies.
+
+A retired diagnostic can lead to full-outcome work under a separately
+authorized generation. Verify its final report and signed native history,
+then verify independent operator evidence of a distinct approved criterion or
+revision. Keep prior reply windows closed and preserve all other holds. Route
+the successor through the ordinary review, integration, frozen test and
+human acceptance gates.
+
+Before enabling automatic publication, reconcile open work and confirm the
+scoped author, independent review identity, protected staging checks and
+frozen checkout path. Read back each external operation separately. Only a
+verified independent verdict may be submitted. A review identity alone is
+insufficient. Keep queued tests distinct from an acknowledged test run.

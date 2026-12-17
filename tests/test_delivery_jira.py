@@ -435,6 +435,26 @@ class DeliveryJiraTests(unittest.TestCase):
         self.config["transitions"]["25"] = {"26": "36"}
         self.config["transitions"]["26"] = {"27": "37"}
 
+    def test_queued_phases_move_before_acknowledged_test_and_reconcile_once(self):
+        self.phase_mapping()
+        self.config["queued_by_phase"] = {"review": "25", "test": "26"}
+        self.empty_screen = True
+        self.oauth()
+        for state, phase, target in (("open", "review", "25"), ("open", "test", "26"), ("active", "test", "27")):
+            job = self.job(state=state, owner="worker", question=None, next_action=phase)
+            job["id"] = state + phase
+            self.authorized_jobs.add(job["id"])
+            result = self.apply(job)
+            self.assertEqual(result["status"], "pass")
+            self.assertEqual(self.fields["status"]["id"], target)
+            self.client = self.tracker()
+            self.assertEqual(self.client.readback(job), result)
+        self.assertEqual(len(self.posts), 6)
+        for unsafe in ({"test": "24"}, {"review": "22"}, {"retire": "25"}):
+            self.config["queued_by_phase"] = unsafe
+            with self.assertRaises(ValueError):
+                self.tracker()
+
     def test_active_phase_zero_field_transitions_and_restart_replay(self):
         self.phase_mapping()
         self.empty_screen = True

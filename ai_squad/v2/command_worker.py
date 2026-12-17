@@ -84,6 +84,32 @@ def _scope(job):
     return {k: job[k] for k in ("project", "outcome", "criterion")}
 
 
+def _frozen_source(cfg, job, checkouts):
+    """Fetch one verified public stage commit into an empty private repository."""
+    proof, revision = job["packet"]["integration"], job["revision"]
+    manifest = proof["manifest"]
+    _require(all(proof[k] == cfg[k] for k in ("repository", "project"))
+             and job["outcome"] == proof["outcome"] and proof["verified"] is True
+             and proof["protected"] is True and proof["checks"] == "pass"
+             and manifest["branch"] == "stage" and proof["frozen"] == manifest["frozen"] == revision
+             and proof["baseline"] == manifest["baseline"] == job["packet"]["input_revision"]
+             and manifest["head"] == proof["revision"]
+             and proof["digest"] == sha256(_encode(manifest).encode()).hexdigest()
+             and re.fullmatch("[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", cfg["repository"]))
+    source = checkouts / ("frozen-" + job["id"])
+    source.mkdir(mode=0o700)
+    _git(source, "init", "--quiet", "--template=")
+    url = f'https://github.com/{cfg["repository"]}.git'
+    _git(source, "remote", "add", "origin", url)
+    _git(source, "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false",
+         "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--no-recurse-submodules", url, revision)
+    _require(_git(source, "show", "-s", "--format=%P", revision) == manifest["baseline"] + " " + manifest["head"]
+             and _git(source, "rev-parse", revision + "^{tree}") == manifest["tree"]
+             == _git(source, "rev-parse", manifest["head"] + "^{tree}"))
+    _git(source, "checkout", "--quiet", "--detach", revision)
+    return source
+
+
 def _materialize(cfg, job, writable):
     checkouts = _directory(cfg["checkouts"])
     target = checkouts / job["id"]
@@ -92,7 +118,10 @@ def _materialize(cfg, job, writable):
     revision = job["revision"]
     _require(re.fullmatch("[0-9a-f]{40}", revision))
     record = checkouts / (".repair-" + revision)
-    if record.exists():
+    if cfg.get("fetch_public_stage") is True and job["packet"].get("phase") == "test":
+        _require(not writable and job["action"] == "provision")
+        source = _frozen_source(cfg, job, checkouts)
+    elif record.exists():
         _private(record)
         data = json.loads(record.read_bytes(), object_pairs_hook=_unique)
         _require(data["scope"] == _scope(job) and data["generation"] == cfg["generation"]
@@ -309,7 +338,15 @@ def _invoke(cfg, pin, root, request):
                     "candidate even on pass. A separate local process packages the result.\n")
             else:
                 instructions = "A passing repair requires a new committed HEAD as candidate.\n"
-        prompt = _PROMPT + instructions + prompt
+        template = _PROMPT
+        if cfg.get("review_submission") is True and request["job"]["action"] == "review":
+            template = _PROMPT.split("A passing technical review")[0]
+            instructions = (
+                "Independently review the exact head against its parent and frozen criterion. "
+                "Only if the review passes and you authorize submitting APPROVE on the linked PR, "
+                "use evidence review-pass/" + request["job"]["id"] + "/" + request["job"]["revision"] +
+                ". Otherwise fail or refuse with a reason. Do not contact the forge yourself.\n")
+        prompt = template + instructions + prompt
     else:
         _require(cfg["kind"] == "jsonl" and all(arg in ("run", "--json", "-") for arg in args[1:]))
     deadline = time.monotonic() + cfg["timeout"]
@@ -330,7 +367,7 @@ def _invoke(cfg, pin, root, request):
             proc.stderr.close()
 
 
-def _settle(request, root, result, *, offline=False, source=None):
+def _settle(request, root, result, *, offline=False, source=None, review_submission=False):
     job = request["job"]
     repo = job["packet"]["repository"]
     repair = job["action"] == "repair"
@@ -364,7 +401,9 @@ def _settle(request, root, result, *, offline=False, source=None):
     else:
         _require(result["candidate"] is None)
         _checkout(root, repo, job["revision"], repair)
-        if job["action"] == "review" and result["status"] == "pass":
+        if job["action"] == "review" and result["status"] == "pass" and review_submission:
+            _require(result["evidence"] == "review-pass/" + job["id"] + "/" + job["revision"])
+        elif job["action"] == "review" and result["status"] == "pass":
             # This is only a reference. Independent integration verifies the submitted review.
             _require(re.fullmatch(r"https://github\.com/" + re.escape(repo)
                                   + r"/pull/[1-9]\d*#pullrequestreview-[1-9]\d*", result["evidence"]))
@@ -422,5 +461,6 @@ def main(path, digest):
                 before, _ = _inventory(root, rule)
                 source = cfg, before
             _settle(request, root, _invoke(cfg, pin, root, request),
-                    offline="offline_source" in cfg, source=source)
+                    offline="offline_source" in cfg, source=source,
+                    review_submission=cfg.get("review_submission") is True)
             completed = job["id"]

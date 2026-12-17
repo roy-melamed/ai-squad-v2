@@ -87,6 +87,39 @@ class CommandWorker(unittest.TestCase):
         path.chmod(0o700)
         return path
 
+    def test_verified_stage_fetch_only_for_bound_frozen_commit(self):
+        from ai_squad.v2 import command_worker as cli
+        from ai_squad.v2.learning import fingerprint
+        self.git("commit", "--allow-empty", "-qm", "head")
+        head = self.git("rev-parse", "HEAD")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        frozen = self.git("commit-tree", tree, "-p", self.base, "-p", head, "-m", "frozen")
+        cfg = dict(project="demo", repository="example/repo", checkouts=str(self.root),
+                   offline_source=str(self.checkout), fetch_public_stage=True)
+        manifest = dict(branch="stage", frozen=frozen, tree=tree, baseline=self.base, head=head)
+        proof = dict(verified=True, protected=True, outcome="one", checks="pass", frozen=frozen,
+                     project="demo", repository="example/repo", baseline=self.base, revision=head,
+                     manifest=manifest, digest=fingerprint(manifest))
+        job = dict(id="b"*64, action="provision", revision=frozen, outcome="one",
+                   packet=dict(phase="test", integration=proof, input_revision=self.base))
+        original = cli._git
+        calls = []
+        def substitute(root, *args):
+            if "protocol.https.allow=always" in args:
+                self.assertEqual(args[-2:], ("https://github.com/example/repo.git", frozen))
+                calls.append(frozen)
+                return original(root, "fetch", "--no-tags", str(self.checkout), frozen)
+            return original(root, *args)
+
+        with patch.object(cli, "_git", substitute):
+            with patch.dict(proof, {"digest": "wrong"}), self.assertRaises(ValueError):
+                _materialize(cfg, job, False)
+            target = _materialize(cfg, job, False)
+            self.assertEqual(original(target, "rev-parse", "HEAD"), frozen)
+            self.assertEqual(calls, [frozen])
+            for entry in (target, *target.rglob("*")):
+                entry.chmod(0o700 if entry.is_dir() else 0o600)
+
     def setup_worker(self, action="assess", kind="jsonl", verdict="pass", exit_status=0,
                      offline=False, source=False):
         self.action = action

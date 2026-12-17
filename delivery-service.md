@@ -104,6 +104,23 @@ does not open product acceptance or authorize repair, review or test. A full
 outcome retains its normal evidence and repair path. Repeated scans preserve
 the investigation and its original times.
 
+### Full outcome after a settled diagnostic
+
+An operator can enroll a new full outcome in `successors` under a fresh
+generation. The pinned plan identifies the exact previous project binding,
+archived registry, diagnostic journal, immutable Jira issue and terminal
+assessment, retirement and final report receipts. It also binds a materially
+different approved criterion or a verified distinct revision. Existing
+uncertain work, refusals, decisions and other historical holds remain fenced.
+
+For the enrolled issue, the tracker verifies the ordered original signed
+markers against the archived receipts. Those markers establish the prior
+native status and owner. The new generation starts its own reply window and
+receipt history. Missing, edited or foreign markers hold the item. A valid
+successor enters the ordinary full-outcome evidence flow with all existing
+approval and acceptance requirements. Separate activation authorization and
+the original single-writer and rollback procedures still apply.
+
 ## Comparison and operation
 
 Run `python3 -B -m ai_squad.v2.delivery_service shadow /absolute/registry.json`
@@ -208,3 +225,49 @@ Review and test any workflow change separately. The adapter observes the
 current policy and merge record. Independent historical protection enforcement
 and original session provenance still require operator evidence. The result
 authorizes neither a merge, promotion, deployment nor spending.
+
+### Optional protected development flow
+
+All new effects are off unless enabled by the exact reviewed registry and a
+fresh handover. A successful shadow comparison describes initial decisions.
+It grants no authority and supplies no proof of deployment.
+
+* For an already published review, the optional project-level `stage` block
+  contains `author` (numeric account), `credential` (private GitHub writer
+  token file), and `routes` keyed by outcome. Pin each route's `criterion`,
+  `base` (input SHA) and branch `prefix`, for example `work/fix-`. The
+  full head SHA must follow the prefix. Only the literal non-default branch
+  `stage` is eligible. Require at least one formal approval by a distinct
+  reviewer, strict required checks, resolved threads, a clean PR against
+  the exact base, one direct child, and a protected merge commit. The
+  approval and verified reservation must agree. Grant the writer no bypass.
+  Verify that CI runs on the resulting stage commit before enrollment.
+* For local source repairs, additionally configure [publication](publication.md)
+  and `review_app` together. Match the publication author and each route
+  exactly to stage. Configure `review_app` with `author`, `principal` (the
+  independent reviewer in github.reviewers), `key` (absolute private JSON
+  file with numeric app and PEM string pem), and `identity` (app, installation,
+  owner numeric IDs and slug). Verify the App account and its authorized
+  repository selection before handover. Use only metadata read and pull request
+  write. A scoped installation token submits the independent verdict. No
+  worker receives a token. Keep the trusted supervisor, signing key, publisher
+  and scanner inaccessible to native commands. The App signs a verified
+  verdict and cannot supply a missing review or establish worker independence.
+* On the command reviewer only, enable `review_submission` to require the
+  explicit local PASS marker bound to reservation and SHA. A verified
+  publication URL goes into the review packet. Keep original and remote
+  receipts distinct. For a publicly readable repository the trusted test
+  provisioner can use `fetch_public_stage` with `offline_source` to fetch
+  the exact frozen merge into a fresh directory. It checks parents, tree and
+  manifest before giving the test worker a read-only copy. Native workers
+  still run without network access. Private sources require a trusted mirror.
+* Map `jira.queued_by_phase` keys `review` and `test` to the native review and
+  ready-for-testing IDs. Use `active_by_phase` for acknowledged operations.
+  Verify every transition and category in the deployment.
+* Publication, formal review and stage merge are separate durable operations.
+  A lost response permits readback only. Interrupted object creation, changed
+  base, a rejected candidate needing a new baseline, or a merge without
+  stage checks needs reconciliation. Preserve prior PRs, failed work and
+  credentials. Check for competing open work before enrolling any route.
+  This flow cannot adopt an arbitrary open branch, replace it, approve
+  human evidence, promote, spend money or deploy.

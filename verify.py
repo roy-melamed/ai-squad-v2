@@ -28,6 +28,12 @@ REQUIRED = {
 
 
 DELIVERY_REQUIRED = {
+    "successor": "test_delivery_service.Supervisor.test_successor_runs_normal_full_outcome_after_retired_diagnostic",
+    "stage_merge_recovery": "test_stage.Restart.test_merge_response_lost_readback_only_then_single_retest",
+    "independent_review_app": "test_review_app.App.test_publication_review_and_integration_replay",
+    "publish": "test_publication.PublicationTests.test_exact_new_branch_pr_and_readback",
+    "frozen_checkout": "test_command_worker.CommandWorker.test_verified_stage_fetch_only_for_bound_frozen_commit",
+    "queued_status": "test_delivery_jira.DeliveryJiraTests.test_queued_phases_move_before_acknowledged_test_and_reconcile_once",
     "delivery_full_loop":
         "test_delivery_service.Supervisor.test_delivery_supervisor_restart_full_loop_and_protected_acceptance",
     "delivery_read_only_shadow":

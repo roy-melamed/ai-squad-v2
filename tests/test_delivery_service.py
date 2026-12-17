@@ -483,6 +483,141 @@ for line in sys.stdin:
             with self.assertRaisesRegex(ValueError, "unresolved predecessor issue identity"):
                 runner._verify(self.state, self.binding)
 
+    def prepare_successor(self):
+        sentence = "Verify the exact tested revision before presenting evidence."
+        prd = Path(self.binding["prd"]["path"])
+        prd.write_text("# Approved fixture\n\n" + sentence + "\n")
+        approval = service.file_hash(prd)
+        self.binding["engine"]["approval"] = self.grant["approval"] = approval
+        self.binding["prd"]["sha256"] = approval
+        write(prd.with_name("PRD.approval.json"), self.binding["prd"])
+        self.binding["engine"]["diagnostics"] = ["ABC-1"]
+        self.grant["binding"] = service.digest(self.binding)
+        write(self.registry, self.document)
+        self.prepare()
+        for _ in range(6):
+            if self.run_mode()["reports"]["ABC"]["states"]["ABC-1"] == "investigation":
+                break
+        old = self.folder
+        rows = runner._rows(old, "ABC")
+        manifest = service.private(old / "manifest.json")
+        archive = self.root / "archived-registry.json"
+        write(archive, self.document)
+        original = deepcopy(self.binding)
+        previous = {job["action"]: receipt for job, receipt in rows}
+        self.assertEqual(previous["project"]["observed"]["projection"]["state"], "investigation")
+        generation = "f" * 64
+        for section in ("engine", "jira", "worker", "github"):
+            self.binding[section]["generation"] = generation
+        self.binding["engine"].pop("diagnostics")
+        route = self.binding["jira"]["routes"]["ABC-1"]
+        route.update(criterion="full-outcome", expected=sentence)
+        old_generation = original["engine"]["generation"]
+        plan = {name: self.binding["engine"][name] for name in
+                ("project", "repository", "generation", "approval")}
+        plan.update(key="ABC-1", issue=route["id"], prior_generation=old_generation,
+                    registry=dict(path=str(archive), sha256=service.file_hash(archive)),
+                    prior_binding=service.digest(original), history=service.digest([manifest, rows]),
+                    assessment=service.digest(previous["assess"]), retirement=service.digest(previous["retire"]),
+                    report=service.digest(previous["project"]), revision=route["revision"],
+                    criterion=route["criterion"], expected=sentence,
+                    material=dict(kind="criterion", sentence=sentence))
+        path = self.root / "successor.json"
+        write(path, plan)
+        self.binding["successors"] = {"ABC-1": dict(path=str(path), sha256=service.file_hash(path))}
+        self.binding["predecessor_issues"] = {"ABC-1": route["id"]}
+        self.binding["history"], _ = runner.history(self.state, self.binding)
+        blocked, bridges = runner._verification(self.state, self.binding)
+        self.assertEqual(blocked, set())
+        self.assertIn("ABC-1", bridges)
+        self.binding["watermark"] = DeliveryJira(self.binding["jira"], predecessors=bridges).read()["watermark"]
+        self.grant.update(generation=generation, binding=service.digest(self.binding))
+        write(self.registry, self.document)
+
+        def check(tool, *args):
+            if args == (str(prd),):
+                return approval
+            self.assertEqual(args, ("ABC", generation))
+            return dict(self.grant, exclusive=True)
+
+        verifier = patch.object(service, "checked", check)
+        verifier.start()
+        self.addCleanup(verifier.stop)
+        return old, rows, path
+
+    def test_successor_runs_normal_full_outcome_after_retired_diagnostic(self):
+        old, rows, _ = self.prepare_successor()
+        old_posts = len(self.jira.posts)
+        proposal = runner.propose(self.state, self.binding, 100)
+        self.assertEqual(proposal["items"]["ABC-1"]["decision"]["next_action"], "assess")
+        self.assertEqual(len(self.jira.posts), old_posts)
+        self.prepare()
+        for _ in range(16):
+            result = self.run_mode()["reports"]["ABC"]
+            if result["states"]["ABC-1"] == "acceptance":
+                break
+        self.assertEqual(result["states"]["ABC-1"], "acceptance")
+        self.assertEqual(runner._rows(old, "ABC"), rows)
+        current = runner._rows(self.folder, "ABC")
+        self.assertEqual([job["action"] for job, _ in current
+                          if job["action"] in ("assess", "repair", "review", "test")],
+                         ["assess", "repair", "review", "test"])
+        self.assertEqual(self.run_mode()["reports"]["ABC"]["reservations"], 0)
+
+    def test_successor_and_foreign_peer_are_isolated_in_one_broker_cycle(self):
+        self.prepare_successor()
+        self.prepare()
+        peer = deepcopy(self.binding)
+        for section in ("engine", "jira", "worker", "github"):
+            peer[section].update(project="AAA", repository="foreign/repo", generation="e" * 64)
+        peer_state = self.root / "AAA"
+        peer_state.mkdir(mode=0o700)
+        runner.initialize(peer_state, peer)
+        self.document["projects"]["AAA"] = peer
+        write(self.registry, self.document)
+        result = self.run_mode(expected=1)
+        self.assertIn("AAA", result["errors"])
+        self.assertTrue(result["reports"]["ABC"]["sent"])
+        self.assertEqual(runner._live(peer_state / ("delivery-" + "e" * 64)), 0)
+
+    def test_successor_edited_or_missing_signed_history_is_held(self):
+        _, _, _ = self.prepare_successor()
+        count = len(self.jira.posts)
+        self.prepare()
+        old = deepcopy(self.jira.history)
+        for history in (old[:-1], [{**old[0], "updated": "edited"}, *old[1:]]):
+            with self.subTest(history=history):
+                self.jira.history = history
+                report = self.run_mode(expected=1)["reports"]["ABC"]
+                self.assertFalse(report["sent"])
+                self.assertEqual(len(self.jira.posts), count)
+        self.assertEqual(runner._live(self.folder), 0)
+
+    def test_successor_archived_markers_cannot_supply_native_reply_or_receipt(self):
+        _, rows, _ = self.prepare_successor()
+        self.jira.comment("owner", jira_fixture.jira._body("accept old-question old-revision"))
+        _, bridges = runner._verification(self.state, self.binding)
+        tracker = DeliveryJira(self.binding["jira"], predecessors=bridges)
+        [item] = tracker.read()["outcomes"]
+        self.assertIsNone(item["projection"])
+        self.assertEqual(item["replies"], [])
+        prior = next(job for job, _ in rows if job["action"] == "project")
+        with self.assertRaises(ValueError):
+            tracker.readback(prior)
+
+    def test_successor_changed_pin_at_effect_boundary_never_starts(self):
+        _, _, plan = self.prepare_successor()
+        self.prepare()
+        provision = runner._Workers.provision
+
+        def change(worker, job):
+            plan.write_bytes(plan.read_bytes() + b" ")
+            return provision(worker, job)
+
+        with patch.object(runner._Workers, "provision", change):
+            self.run_mode(expected=1)
+        self.assertEqual(runner._live(self.folder), 0)
+
     def prepare(self):
         self.folder = runner.initialize(self.state, self.binding)
         write(self.folder / "authorization.json", self.grant)
