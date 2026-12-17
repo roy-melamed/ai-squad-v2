@@ -136,7 +136,7 @@ def _verification(state, binding):
             and engine["approval"] == binding["prd"]["sha256"]
             and engine["capacity"] == binding["worker"]["capacity"]
             and set(binding["holds"]) == set(jira["holds"]), "crossed delivery binding")
-    if engine.get("repair_failed_checks") or engine.get("review_supplements"):
+    if engine.get("repair_failed_checks") or engine.get("review_supplements") or engine.get("frozen_retests"):
         require({"publication", "review_app", "stage"} <= binding.keys(), "missing CI correction adapters")
     if engine.get("frozen_retests"):
         require("stage" in binding and set(engine["frozen_retests"]) <= jira["routes"].keys(),
@@ -319,7 +319,8 @@ class _Preview(delivery._Cycle):
         if "adoptions" in binding:
             checks = SimpleNamespace(existing=ExistingChanges(GitHubIntegration(binding["github"]),
                                                              binding["adoptions"]))
-        if (binding["engine"].get("repair_failed_checks") or binding["engine"].get("review_supplements")) and rows:
+        if rows and any(binding["engine"].get(key) for key in (
+                "repair_failed_checks", "review_supplements", "frozen_retests")):
             from .stage import ProtectedStage
             github = GitHubIntegration(binding["github"])
             stage = ProtectedStage(github, binding["engine"], binding["stage"], lambda _: False,

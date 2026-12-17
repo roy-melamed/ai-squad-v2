@@ -130,3 +130,33 @@ class FrozenRetest(unittest.TestCase):
             self.assertFalse(check.proof_current(retest))
         self.f.config["frozen_retests"].clear()
         self.assertFalse(check.proof_current(retest))
+
+    def test_retest_only_preview_matches_live_reservation(self):
+        import sqlite3
+        import test_stage as stage
+        from ai_squad.v2.delivery_service import _Preview
+        self.f.doCleanups()
+        self.f.setUp()
+        self.send = self.f.worker.send
+        self.addCleanup(self.f.doCleanups)
+        self.f.checks.stage = self.f.checks.attest = self.f.checks.publish = self.flow.gate
+        self.select()
+        self.assertFalse(self.f.config.get("review_supplements"))
+        self.assertFalse(self.f.config.get("repair_failed_checks"))
+        gates = stage.Gates()
+        gates.setUp()
+        self.addCleanup(gates.doCleanups)
+        binding = dict(engine=self.f.config, github=gates.f.policy, stage=gates.policy, worker={})
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        preview = _Preview(binding, 1, self.f.ledger.rows(), db)
+        preview.checks.integration = self.f.checks.integration
+        preview.profile = {"worker": "tester"}
+        with patch.object(preview, "available", return_value=True):
+            preview._evaluation(self.f.tracker.items["issue"], run=True)
+        operation, = preview.operations["issue"]
+        self.assertEqual((operation["action"], operation["phase"]), ("provision", "test"))
+        self.scan(1)
+        provision = self.results("provision")[-1]
+        self.assertEqual(provision["id"], preview.reservations["issue"][0]["id"])
+        self.assertEqual(provision["packet"]["retest"], self.pin)
