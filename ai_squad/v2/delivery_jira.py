@@ -383,7 +383,9 @@ class DeliveryJira:
             # A status-only transition may succeed while silently dropping
             # update.comment. Keep supported field edits on the transition,
             # then confirm the native change before reserving a comment.
-            if self.writer and "add" not in matches[0]["fields"].get("comment", {}).get("operations", []):
+            operations = matches[0]["fields"].get("comment", {}).get("operations")
+            if self.writer and not (isinstance(operations, list) and "add" in operations
+                                    and all(_text(name) for name in operations)):
                 change["separate_comment"] = True
             change["transition"] = {"id": transition}
         return change

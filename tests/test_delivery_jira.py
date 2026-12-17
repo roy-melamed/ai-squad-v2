@@ -745,6 +745,13 @@ class DeliveryJiraTests(unittest.TestCase):
         self.assertEqual(set(self.posts[1]["update"]), {"comment"})
         self.assertEqual(len(self.posts), 2)
 
+    def test_malformed_comment_operations_never_authorize_combined_delivery(self):
+        for operations in ("address", {"add": False}, None, ["add", False], ["addendum"]):
+            self.comment_screen = {"comment": {"operations": operations}}
+            with self.subTest(operations=operations), self.assertRaises(ValueError):
+                self.apply(self.job())
+            self.assertFalse(self.posts)
+
     def test_native_no_comment_capability_requires_durable_ledger(self):
         self.comment_screen = {}
         with self.assertRaises(ValueError):
