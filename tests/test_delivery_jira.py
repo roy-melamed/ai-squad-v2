@@ -41,6 +41,7 @@ class DeliveryJiraTests(unittest.TestCase):
                                        held="20", investigation="20"), human_only=["24"],
                            transitions={"20": {"21": "30", "22": "31", "23": "32"}, "21": {"20": "33"}})
         self.done = self.empty_screen = False
+        self.comment_screen = {"comment": {"operations": ["add"]}}
         self.terminal_targets = set()
         self.ledger = None
         self.changes = []
@@ -101,7 +102,9 @@ class DeliveryJiraTests(unittest.TestCase):
             if self.drift:
                 self.fields["updated"] = "changed"
             return {"transitions": [dict(id=ident, to=self.stage(status),
-                                         fields={} if self.empty_screen else {"assignee": {}, "customfield_18": {}, "labels": {}})
+                                         fields={} if self.empty_screen else {
+                                             "assignee": {}, "customfield_18": {}, "labels": {},
+                                             **self.comment_screen})
                                     for status, ident in self.config["transitions"][
                                         self.fields["status"]["id"]].items()]}
         if route == "user":
@@ -712,6 +715,41 @@ class DeliveryJiraTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.client.recover_comment(job)
         self.assertEqual(len(self.posts), 1)
+
+    def test_native_status_only_lost_transition_resumes_comment_once(self):
+        self.phase_mapping()
+        self.empty_screen = self.lost = True
+        self.ledger = DeliveryLedger(self.config["root"], "ABC")
+        self.client = self.tracker()
+        job = self.job(state="active", owner="worker", question=None, next_action="repair")
+        with self.assertRaises(TimeoutError):
+            self.apply(job)
+        self.assertEqual(set(self.posts[0]), {"transition", "historyMetadata"})
+        self.assertFalse(self.history)
+        self.restart()
+        self.lost = False
+        self.assertEqual(self.client.recover_comment(job)["status"], "pass")
+        self.assertEqual([p["operation"] for p in self.grants], ["comment"])
+        self.assertEqual(set(self.posts[1]["update"]), {"comment"})
+        self.restart()
+        self.assertIsNone(self.client.recover_comment(job))
+        self.assertEqual(self.apply(job)["status"], "pass")
+        self.assertEqual(len(self.posts), 2)
+
+    def test_native_editable_transition_without_comment_add(self):
+        self.comment_screen = {"comment": {"operations": ["set"]}}
+        self.ledger = DeliveryLedger(self.config["root"], "ABC")
+        self.client = self.tracker()
+        self.assertEqual(self.apply(self.job())["status"], "pass")
+        self.assertEqual(set(self.posts[0]), {"fields", "transition", "historyMetadata"})
+        self.assertEqual(set(self.posts[1]["update"]), {"comment"})
+        self.assertEqual(len(self.posts), 2)
+
+    def test_native_no_comment_capability_requires_durable_ledger(self):
+        self.comment_screen = {}
+        with self.assertRaises(ValueError):
+            self.apply(self.job())
+        self.assertFalse(self.posts)
 
     def test_native_separate_owner_labels_and_transition_with_lost_edit_reply(self):
         self.config["field"] = None

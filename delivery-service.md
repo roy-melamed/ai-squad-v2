@@ -191,7 +191,9 @@ With fresh authority the same command accepts `once` for one writable cycle or
 `serve` for 30-second polling. Both acquire the same `supervisor.lock` and
 per-project `writer.lock` as the previous process. Reservation and readback
 survive restarts. Before a writable scan the supervisor inspects pending Jira
-operations. A split OAuth edit can continue only after the exact native
+operations. A native transition can carry a comment only when its screen advertises
+comment addition. Otherwise the writer verifies the transition independently
+before posting the comment. A split edit can continue only after the exact native
 changelog and durable phase receipt agree, the parent reservation is still
 pending and the exclusive grant is reverified. Each missing transition or
 comment needs its own reservation. An attempted effect stays readback-only.

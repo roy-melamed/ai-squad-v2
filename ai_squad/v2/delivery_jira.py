@@ -380,6 +380,11 @@ class DeliveryJira:
                     field.get("required") for field in matches[0]["fields"].values()),
                     "incompatible transition screen")
                 change["split"] = True
+            # A status-only transition may succeed while silently dropping
+            # update.comment. Keep supported field edits on the transition,
+            # then confirm the native change before reserving a comment.
+            if self.writer and "add" not in matches[0]["fields"].get("comment", {}).get("operations", []):
+                change["separate_comment"] = True
             change["transition"] = {"id": transition}
         return change
 
@@ -656,7 +661,7 @@ class DeliveryJira:
         ident = self.config["routes"][key]["id"]
         if self.writer:
             self._permitted(job, self._issue(key)[0])
-            if change.get("split"):
+            if change.get("split") or change.get("separate_comment"):
                 self._split(None, job, change, fields)
             else:
                 _post(self.writer, ident, change)

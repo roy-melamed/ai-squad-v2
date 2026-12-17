@@ -33,7 +33,9 @@ human acceptance gates.
 
 Before enabling automatic publication, reconcile open work and confirm the
 scoped author, independent review identity, protected staging checks and
-frozen checkout path. Read back each external operation separately. Only a
+frozen checkout path. Read back each external operation separately. A board move alone does not
+confirm a workflow comment. Check the transition capabilities and reserve
+missing phases independently before delivery. Only a
 verified independent verdict may be submitted. A review identity alone is
 insufficient. Keep queued tests distinct from an acknowledged test run.
 
