@@ -103,3 +103,14 @@ affects other writers on every non-stage branch. Review the impact before
 applying it. The adapter never edits rulesets. Without this server-side
 constraint leave automatic merging disabled. The merge endpoint can lease
 the head but does not lease the destination if someone retargets a PR.
+
+GitHub can omit bypass actors from an ordinary observation. Configure
+`stage.ruleset_reader` with the absolute `executable` and `sha256` of an
+independent, protected policy reader. This command accepts only the bound
+owner/repository and a positive ruleset ID. Require a fixed allowlist,
+authenticated GET on the exact repository ruleset endpoint and the complete
+JSON response on stdout. Isolate the policy credential separately from the
+supervisor, App keys, normal observer, worker accounts and checkouts. Permit
+only these policy queries. Never supply the credential via argv or output.
+Missing bypass information is unknown and blocks readiness. The publisher
+and reviewer Apps need no administration access.

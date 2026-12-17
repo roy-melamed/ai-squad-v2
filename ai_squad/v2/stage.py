@@ -3,6 +3,12 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from http.client import HTTPException
 import re
+import os
+import json
+import stat
+import subprocess
+from pathlib import Path
+from hashlib import sha256
 
 from .integration import _NotFound, _id, _request, _require, _sha, _token_request
 from .reviewer import app_token
@@ -19,6 +25,28 @@ _THREADS = """query($owner:String!, $name:String!, $number:Int!) {
 }"""
 
 
+def policy_read(pin, repo, ident):
+    """Separate trusted reader. No URL, options or credentials from a worker."""
+    path = Path(pin["executable"])
+    _require(set(pin) == {"executable", "sha256"} and path.is_absolute()
+             and path.resolve(strict=True) == path and _id(ident)
+             and re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", repo))
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        st = os.fstat(f.fileno())
+        _require(stat.S_ISREG(st.st_mode) and st.st_uid in (0, os.getuid())
+                 and st.st_mode & 0o100 and not st.st_mode & 0o022
+                 and 0 < st.st_size <= 1000000 and sha256(f.read()).hexdigest() == pin["sha256"])
+        f.seek(0)
+        result = subprocess.run([f"/proc/self/fd/{f.fileno()}", repo, str(ident)],
+                                cwd="/", env={}, pass_fds=(f.fileno(),), timeout=10,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    _require(result.returncode == 0 and len(result.stdout) <= 500000)
+    row = json.loads(result.stdout)
+    _require(row["id"] == ident and row["source"] == repo and row["source_type"] == "Repository"
+             and isinstance(row["bypass_actors"], list))
+    return row
+
+
 class ProtectedStage:
     """Only the live supervisor constructs this adapter inside the writer fence."""
 
@@ -28,7 +56,8 @@ class ProtectedStage:
         self.credential, self.put = credential, put
         p = github.policy
         _require(p["branch"] == "stage" and not p.get("comment_reviewers")
-                 and set(policy) == {"author", "credential", "routes", "app_identity", "destination_ruleset"}
+                 and set(policy) == {"author", "credential", "routes", "app_identity",
+                                     "destination_ruleset", "ruleset_reader"}
                  and _id(policy["destination_ruleset"])
                  and _id(policy["author"]) not in p["reviewers"].values()
                  and isinstance(policy["routes"], dict) and policy["routes"])
@@ -103,7 +132,7 @@ class ProtectedStage:
             ids = {_id(r["ruleset_id"]) for r in rows}
             _require(ids)
             for ident in ids:
-                rule = git.get(f"{git.root}/rulesets/{ident}")
+                rule = policy_read(self.policy["ruleset_reader"], git.policy["repository"], ident)
                 _require(rule["enforcement"] == "active" and rule["bypass_actors"] == [])
         else:
             _require(classic["enforce_admins"]["enabled"] is True
@@ -117,7 +146,7 @@ class ProtectedStage:
         """The merge API leases only the head. Fence all other destinations on the server."""
         git = self.github
         ident = self.policy["destination_ruleset"]
-        rules = git.get(f"{git.root}/rulesets/{ident}")
+        rules = policy_read(self.policy["ruleset_reader"], git.policy["repository"], ident)
         _require(_id(rules["id"]) == ident and rules["target"] == "branch"
                  and rules["source_type"] == "Repository" and rules["source"] == git.policy["repository"]
                  and rules["enforcement"] == "active"
@@ -141,7 +170,7 @@ class ProtectedStage:
             self._destination(job, pull)
             self._strict_base(job["packet"]["input_revision"])
             return True
-        except (ValueError, OSError, AttributeError, TypeError, LookupError, HTTPException):
+        except (ValueError, OSError, AttributeError, TypeError, LookupError, HTTPException, subprocess.SubprocessError):
             return False
 
     def submit(self, job, current):

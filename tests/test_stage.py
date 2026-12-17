@@ -1,9 +1,15 @@
 """Only local GitHub, Jira and worker doubles."""
 from copy import deepcopy
 import unittest
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from hashlib import sha256
+import json
 from unittest.mock import patch
 
 import test_delivery as loop
+from ai_squad.v2.stage import policy_read
 import test_integration as data
 from ai_squad.v2.integration import GitHubIntegration
 from ai_squad.v2.stage import ProtectedStage
@@ -28,8 +34,12 @@ class Gates(unittest.TestCase):
                           enforcement="active", rules=[dict(type="update")],
                           conditions=dict(ref_name=dict(include=["~ALL"], exclude=["refs/heads/stage"])),
                           bypass_actors=[dict(actor_type="RepositoryRole", actor_id=5, bypass_mode="always")])
-        f.responses[data.ROOT + "/rulesets/11"] = self.guard
-        self.policy = dict(author=8, credential="key", app_identity={}, destination_ruleset=11,
+        # The ordinary reader omits the privileged bypass list.
+        f.responses[data.ROOT + "/rulesets/11"] = {k:v for k,v in self.guard.items() if k != "bypass_actors"}
+        reader = patch("ai_squad.v2.stage.policy_read", lambda pin, repo, ident: self.guard)
+        reader.start()
+        self.addCleanup(reader.stop)
+        self.policy = dict(author=8, credential="key", app_identity={}, destination_ruleset=11, ruleset_reader={},
                            routes=dict(issue=dict(criterion="one", base=data.BASE, prefix="work/fix-")))
         self.permitted = True
         self.stage = ProtectedStage(self.git, f.config, self.policy, lambda _: self.permitted, request=self.api,
@@ -106,6 +116,28 @@ class Gates(unittest.TestCase):
                 self.assertFalse(self.stage.ready(self.job))
         self.assertFalse(self.writes)
 
+    def test_no_write_when_reader_omits_privileged_list(self):
+        with patch.dict(self.guard) as guard:
+            del guard["bypass_actors"]
+            self.assertFalse(self.stage.ready(self.job))
+        self.assertFalse(self.writes)
+
+    def test_retarget_after_final_read_is_rejected_by_server(self):
+        def server(method, path, credential, body):
+            self.pr["base"]["ref"] = "main"
+            ref = "refs/heads/" + self.pr["base"]["ref"]
+            rules = self.guard["conditions"]["ref_name"]
+            if ("~ALL" in rules["include"] and ref not in rules["exclude"]
+                    and not any(a["actor_type"] == "Integration" for a in self.guard["bypass_actors"])):
+                raise PermissionError("repository update restriction")
+            self.fail("non-stage write accepted")
+
+        self.stage.put = server
+        with self.assertRaises(PermissionError):
+            self.stage.submit(self.job, lambda: True)
+        self.assertFalse(self.writes)
+        self.assertIsNone(self.stage.readback(self.job))
+
     def test_stage_moved_during_final_authorization(self):
         def change():
             self.responses[data.BRANCH]["commit"]["sha"] = data.FROZEN
@@ -173,3 +205,23 @@ class Restart(unittest.TestCase):
         self.assertEqual(len(attempts), 1)
         self.assertEqual([job["action"] for job in f.worker.calls if job["action"] in
                           ("assess", "repair", "review", "test")], ["assess", "repair", "review", "test"])
+
+
+class PolicyReader(unittest.TestCase):
+    def test_pinned_reader_requires_complete_bypass_evidence(self):
+        with TemporaryDirectory() as directory:
+            executable = Path(directory).resolve() / "verify"
+            def install(row):
+                executable.write_text(f"#!{sys.executable} -I\nimport sys\nassert sys.argv[1:] == ['org/repo','9']\nprint({json.dumps(row)!r})\n")
+                executable.chmod(0o700)
+                return dict(executable=str(executable), sha256=sha256(executable.read_bytes()).hexdigest())
+
+            row = dict(id=9, source="org/repo", source_type="Repository")
+            pin = install(row)
+            with self.assertRaises(KeyError):
+                policy_read(pin, "org/repo", 9)
+            row["bypass_actors"] = []
+            changed = install(row)
+            with self.assertRaises(ValueError):
+                policy_read(pin, "org/repo", 9)
+            self.assertEqual(row, policy_read(changed, "org/repo", 9))

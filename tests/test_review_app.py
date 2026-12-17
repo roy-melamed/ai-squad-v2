@@ -28,6 +28,7 @@ class App(unittest.TestCase):
     def test_publisher_and_reviewer_have_distinct_permissions_and_repo_scope(self):
         gates = test_stage.Gates()
         gates.setUp()
+        self.addCleanup(gates.doCleanups)
         gates.responses["/users/app%5Bbot%5D"] = dict(login="app[bot]", type="Bot", id=8)
         policy = dict(key="fixture", identity=dict(owner=1, app=2, installation=3, slug="app"))
         permissions = dict(metadata="read", contents="write", pull_requests="write")
@@ -55,6 +56,7 @@ class App(unittest.TestCase):
         f.setUp()
         self.addCleanup(f.doCleanups)
         gates.setUp()
+        self.addCleanup(gates.doCleanups)
         f.config.update(gates.f.config)
         f.tracker.items["issue"].update(revision=data.BASE, criterion="one")
         gates.git.policy["reviewers"] = {"reviewer": 4}
