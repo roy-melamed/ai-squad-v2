@@ -115,6 +115,46 @@ class Evidence(unittest.TestCase):
         self.f.config["review_supplements"].clear()
         self.assertFalse(checks.supplement_current(job))
 
+    def test_shadow_proposes_frozen_test_without_enabling_repairs(self):
+        from ai_squad.v2.delivery_service import _Preview
+        import sqlite3
+        import test_stage as stage
+        self.scan()
+        self.assertFalse(self.f.config.get("repair_failed_checks"))
+        rows = []
+        for job, receipt in self.f.ledger.rows():
+            if job["action"] == "provision" and job["packet"]["phase"] == "test":
+                break
+            rows.append((job, receipt))
+        gates = stage.Gates()
+        gates.setUp()
+        self.addCleanup(gates.doCleanups)
+        binding = dict(engine=self.f.config, github=gates.f.policy, stage=gates.policy, worker={})
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        preview = _Preview(binding, 1, rows, db)
+        preview.checks.integration = self.f.checks.integration
+        preview.profile = {"worker": "tester"}
+        with patch.object(preview, "available", return_value=True):
+            preview._evaluation(self.f.tracker.items["issue"], run=True)
+        operation, = preview.operations["issue"]
+        self.assertEqual((operation["action"], operation["phase"]), ("provision", "test"))
+
+    def test_changed_after_approval_blocks_merge(self):
+        submit = self.gate.submit
+
+        def change_after_approval(job, current):
+            result = submit(job, current)
+            if job["action"] == "attest":
+                self.gate.supplement_current = lambda _: False
+            return result
+
+        with patch.object(self.gate, "submit", change_after_approval):
+            self.scan()
+        self.assertEqual(len(self.results("attest")), 1)
+        self.assertFalse(self.results("stage"))
+        self.assertFalse(self.results("test"))
+
     def test_second_failure_is_terminal(self):
         self.f.worker.review_fails = True
         self.scan()

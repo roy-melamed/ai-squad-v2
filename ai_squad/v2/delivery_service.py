@@ -378,10 +378,13 @@ class _Preview(delivery._Cycle):
                     self._record(job)
                 return
             if preflight is not None:
-                require(job["action"] == "provision" and (job["packet"]["phase"] == "review"
-                        or (self.config.get("repair_failed_checks")
-                            and job["packet"]["phase"] in ("repair", "test")))
-                        and preflight(), "cannot preview an unverified candidate")
+                phase = job["packet"]["phase"]
+                checks = self.config.get("repair_failed_checks")
+                supplement = self.config.get("review_supplements", {}).get(job["outcome"])
+                allowed = (phase == "review" or (phase == "repair" and checks)
+                           or (phase == "test" and (checks or supplement)))
+                require(job["action"] == "provision" and allowed and preflight(),
+                        "cannot preview an unverified candidate")
             self._intent(job, "reserve")
 
 
