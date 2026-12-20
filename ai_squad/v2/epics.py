@@ -96,15 +96,16 @@ def reconcile(board, binding, epic, views, current):
     verified = {k: views[k] for k in children if views.get(k, {}).get("state") == "verified"}
     latest = board.latest(epic)
     expected = {k: [v["candidate"], v["last_result"]] for k, v in verified.items()}
+    known = latest or plan.get("imported")
+    cycle = board.cycle(epic, eid, fields, agent, known)
     if status == review:
-        known = latest or plan.get("imported")
         require(known and known["description"] == digest(fields["description"]), "unknown review")
         if known["proofs"] != expected:
             # Withdraw only our own still-open request. Never edit human terminal states.
-            board.version = digest(["withdraw", known["token"]])
+            board.version = digest(["withdraw", cycle, known["token"]])
             board.move(epic, eid, target=progress, role=agent, allowed={review})
             return "withdrawn"
-    board.version = digest([epic, eid, expected])
+    board.version = digest([epic, eid, expected, cycle])
     if status == terminal:
         require(len(verified) == len(children), "stale internal completion")
         board.confirm_owner(fields, agent if internal else jira["roles"][jira["human"]])

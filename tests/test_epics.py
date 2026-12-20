@@ -51,6 +51,9 @@ class EpicTests(unittest.TestCase):
     def confirm_owner(self, fields, role):
         self.assertIn(role, ("human", "worker"))
 
+    def cycle(self, *args):
+        return Board.cycle(self, *args)
+
     def latest(self, key):
         self.directory = self.s.root
         return Board.latest(self, key)
@@ -250,3 +253,44 @@ class EpicTests(unittest.TestCase):
         ticket.checks.epic_children = {"issue": "demo-9"}
         self.assertEqual(ticket.scan()["outcomes"]["issue"]["state"], "held")
         self.assertFalse(ticket.worker.calls)
+
+    def test_completed_child_retains_proceed_but_holds_rejection(self):
+        tracker = runner.DeliveryJira(self.c)
+        tracker.epics = self.b["epics"]
+        tracker.reader._verify()
+        self.s.jira.fields["status"] = dict(id="25", name="Technical completion", statusCategory={"key": "done"})
+        reply = {"decision": "proceed"}
+        with patch.object(tracker, "_history", return_value=(None, None, [reply])):
+            self.assertEqual(tracker._issue("ABC-1")[0]["replies"], [reply])
+            reply["decision"] = "reject"
+            self.assertTrue(tracker._issue("ABC-1")[0]["held"])
+
+    def test_restored_proof_requires_confirmed_withdrawal_for_fresh_reservation(self):
+        tracker = runner.DeliveryJira(self.c)
+        journal = self.s.root / "journal"
+        board = Board(tracker, journal, lambda: True)
+        fields = self.s.jira.fields
+        known = dict(token="review", description=digest(fields["description"]))
+        def cycle():
+            return board.cycle("ABC-2", "102", fields, "worker", known)
+        start = cycle()
+        with patch("ai_squad.v2.epic_jira.HTTPSConnection") as http:
+            http.return_value.getresponse.return_value.status = 204
+            http.return_value.getresponse.return_value.read.return_value = b""
+            def request():
+                board.version = digest(["ABC-2", "102", "same-proof", cycle()])
+                board.send(["102", "transition", "20", "22"], "POST", "issue/ABC-2/transitions", {})
+            request()
+            fields["status"] = self.s.jira.stage("22")
+            board.version = digest(["withdraw", start, known["token"]])
+            board.send(["102", "transition", "22", "20"], "POST", "issue/ABC-2/transitions", {})
+            self.assertEqual(cycle(), start)
+            with self.assertRaises(FileExistsError):
+                request()
+            fields["status"] = self.s.jira.stage("20")
+            board = Board(tracker, journal, lambda: True)
+            self.assertNotEqual(cycle(), start)
+            request()
+            with self.assertRaises(FileExistsError):
+                request()
+            self.assertEqual(http.return_value.request.call_count, 3)

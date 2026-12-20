@@ -178,6 +178,31 @@ class Board:
                 and fields["assignee"]["accountId"] == account and fields["assignee"]["active"]
                 and (not parent or fields["parent"]["key"] == parent), "move not confirmed")
 
+    def cycle(self, key, identity, fields, agent, known):
+        """Advance only after a reserved withdrawal and a fresh native readback."""
+        path = self.directory / (digest([self.c["project_id"], key]) + ".cycle")
+        cycle = private(path) if path.exists() else "initial"
+        if not known:
+            return cycle
+        progress = self.c["states"]["investigation"]
+        review = self.c["states"]["acceptance"]
+        withdrawal = digest(["withdraw", cycle, known["token"]])
+        operation = [identity, "transition", review, progress]
+        reservation = self.directory / digest([self.c["site"], self.c["project_id"], withdrawal, operation])
+        if fields["status"]["id"] != progress or not reservation.exists():
+            return cycle
+        self.confirm_owner(fields, agent)
+        require(known["description"] == digest(fields["description"]), "changed withdrawal")
+        if not self.preview:
+            tmp = self.directory / secrets.token_hex(16)
+            with tmp.open("x") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                json.dump(withdrawal, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp, path)
+        return withdrawal
+
     def latest(self, key):
         path = self.directory / (digest([self.c["project_id"], key]) + ".active")
         if path.exists():

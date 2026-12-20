@@ -282,7 +282,7 @@ class DeliveryJira:
                     expected=route["expected"], owner=route.get("work_owner", route["owner"]),
                     authorized=route["authorized"], held=key in c["holds"] or not valid,
                     dependencies_ready=ready, source=source, projection=projection,
-                    question=route.get("question"), replies=replies if valid else [])
+                    question=route.get("question"))
         fields["_guard"] = digest([fields.get("summary"), fields.get("description"),
                                    fields["issuelinks"], comments])
         if parent:
@@ -300,6 +300,7 @@ class DeliveryJira:
             valid = valid and member and not any(r["decision"] in ("accept", "reject") for r in replies)
             item.update(held=key in c["holds"] or not valid, technical_complete=done,
                         epic_guard=digest([fields["_guard"], parent, plan["id"]]))
+        item["replies"] = replies if valid else []
         return item, fields, marker, valid
 
     def read(self):
