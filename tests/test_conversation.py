@@ -46,12 +46,15 @@ class Chat(unittest.TestCase):
             changed = deepcopy(b)
             changed["jira"]["routes"]["ABC-1"]["revision"] = "new"
             self.assertFalse(chat.pending(self.root, changed))
+            self.projects["ABC"] = b = changed
+            (self.root / "delivery-registry.json").write_text(json.dumps(dict(projects=self.projects)))
+            self.assertIn("next scheduled", send("/queue ABC-1"))
             queued = chat.pending(self.root, b)
             self.assertEqual(list(queued), ["ABC-1"])
             report = dict(outcomes={"ABC-1": dict(state="held", next_action="check")}, errors=[])
             chat.publish(self.root, b, queued, report, {})
             self.assertFalse(chat.pending(self.root, b))
-            self.assertIn("scanned · held", send("/status"))
+            self.assertIn("ABC-1 · held", send("/status"))
 
     def test_text_cannot_dispatch_or_cross_model_or_project(self):
         with patch.object(chat, "ask", return_value="/queue ABC-1") as model:

@@ -216,6 +216,13 @@ def _coverage_reader(binding):
     verify.scope = lambda job, result: digest([
         binding["engine"]["approval"], policy["requirements"][job["outcome"]], job, result,
     ])
+    def fingerprint(job, result):
+        try:
+            return digest(private(root / (verify.scope(job, result) + ".json")))
+        except (OSError, ValueError, TypeError, RecursionError):
+            return None
+
+    verify.fingerprint = fingerprint
     return verify
 
 

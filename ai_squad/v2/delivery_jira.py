@@ -120,7 +120,7 @@ def _decode(lines):
     return projection
 
 
-_ACTIVE_PHASES = ("assess", "repair", "review", "test", "investigate")
+_ACTIVE_PHASES = ("assess", "repair", "review", "test")
 
 
 class DeliveryJira:

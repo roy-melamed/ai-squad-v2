@@ -133,8 +133,12 @@ def exchange(root, project, model, text):
             lines = [project + " · " + snapshot["utc"] + " · errors " + str(snapshot["errors"])]
             lines += [k + " · " + " · ".join(v) for k, v in snapshot["tickets"].items()]
             lines += [k + " · " + str(v) for k, v in snapshot["epics"].items()]
-            for ticket, result in db.execute("SELECT ticket,result FROM requests WHERE scope=? ORDER BY id DESC LIMIT 5", (key,)):
-                lines.append(ticket + (" queued" if not result else " scanned · " + json.loads(result)[0]))
+            for ticket, result, pin in db.execute(
+                    "SELECT ticket,result,route FROM requests WHERE scope=? ORDER BY id DESC LIMIT 5", (key,)):
+                if not result and pin != digest(binding["jira"]["routes"].get(ticket)):
+                    lines.append(ticket + " · route changed, request superseded")
+                else:
+                    lines.append(ticket + (" queued" if not result else " · " + json.loads(result)[0]))
             return "\n".join(lines)
         if text.startswith("/queue "):
             ticket = text[7:].strip()
@@ -142,8 +146,12 @@ def exchange(root, project, model, text):
             if (not re.fullmatch(project + "-[1-9][0-9]*", ticket) or not route or
                     route["authorized"] is not True or ticket in binding["holds"]):
                 return "Outside enrolled work or held. Nothing queued."
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE requests SET result=? WHERE scope=? AND ticket=? AND route<>? AND result IS NULL",
+                       (json.dumps(["superseded"]), key, ticket, digest(route)))
             cursor = db.execute("INSERT OR IGNORE INTO requests(scope,ticket,route) VALUES(?,?,?)",
                                 (key, ticket, digest(route)))
+            db.commit()
             return ticket + (" queued for the next scheduled check." if cursor.rowcount else " already queued.")
         history = list(db.execute("SELECT role,body FROM messages WHERE scope=? AND model=? ORDER BY rowid DESC LIMIT 12",
                                   (key, model)))[::-1]

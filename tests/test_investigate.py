@@ -44,14 +44,19 @@ class Investigation(unittest.TestCase):
         f.until("verified", 1)
 
     def test_stale_lease_never_executes(self):
-        for change in ("complete", "changed", "integration"):
+        for change in ("complete", "changed", "integration", "frozen", "evidence", "partial"):
             with self.subTest(change=change):
                 case = Investigation()
                 case.setUp()
                 self.addCleanup(case.doCleanups)
                 f = case.f
                 f.scan()
-                if change == "integration":
+                if change in ("frozen", "evidence"):
+                    original = f.checks.integration
+                    f.checks.integration = lambda *args: dict(original(*args), **{change: "other"})
+                elif change == "partial":
+                    case.original.record(["simulation"], value=b"different")
+                elif change == "integration":
                     f.checks.integrated = False
                 else:
                     case.original.record(case.original.names if change == "complete" else [])
@@ -67,6 +72,8 @@ class Investigation(unittest.TestCase):
         f.worker.withhold = True
         self.assertEqual(f.until("active", 1)["next_action"], "investigate")
         f.ledger = DeliveryLedger(f.root, "demo", existing=True)
+        self.original.record(self.original.names)
+        f.until("held", 1)
         for _ in range(4):
             f.scan()
         f.worker.withhold = False
