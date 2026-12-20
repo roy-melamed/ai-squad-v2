@@ -728,8 +728,17 @@ class _Cycle:
             return view("held", "changed approval, criterion or stale input")
 
         records = self._records(item, current=False)
+        if item["id"] in getattr(self.checks, "epic_children", {}) and any(
+                reply.get("decision") in ("accept", "reject") for reply in item["replies"]):
+            return view("held", "earlier ticket decision requires reconciliation")
         if not self._decisions_current(item):
             return view("held", "consumed reply missing, changed or conflicting", owner=self.config["human"])
+        if item.get("technical_complete") and run:
+            # Reconstruct proof without permitting new delivery on closed children.
+            result = self._evaluation(item, run=False)
+            if result["state"] != "verified":
+                return view("held", "reconcile changed proof on completed ticket")
+            return result
         stalled_view = self._stalled_view(item, records)
         if stalled_view is not None:
             return stalled_view
@@ -956,6 +965,8 @@ class _Cycle:
                 return {**view("investigation", reason, candidate=candidate, last=last),
                         **self._investigation(item, job, reason)}
             last = covered
+            if item["id"] in getattr(self.checks, "epic_children", {}):
+                return view("verified", "review on epic", candidate=candidate, last=last)
             question = {
                 "id": _key(item["id"], item["criterion"], candidate, self.config["generation"], last),
                 "recommendation": "Accept the verified candidate",
@@ -972,6 +983,8 @@ class _Cycle:
                         question=question, owner=self.config["human"])
 
     def _project(self, item, view):
+        if view["state"] == "verified" or item.get("technical_complete"):
+            return
         if any(not _terminal(receipt) or receipt["status"] != "pass"
                for _, receipt in self._records(item, "project", current=False)):
             return

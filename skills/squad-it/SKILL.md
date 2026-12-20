@@ -5,12 +5,12 @@ description: Select the next authorized experiment from a verified specification
 
 # From a specification to evidence
 
-1. Before work present the whole PRD and a link to a unique review. Verify a direct, affirmative human decision explicitly naming the PRD. Independently record and verify the approval against the unchanged revision.
+1. Explicitly use `grill-me` for planning. Ask the owner all currently answerable questions with recommendations, clarify dependent decisions and proceed on the answers. No document vote. Follow [the complete workflow](workflow.md).
 2. Bind each outcome to observable expected behavior, negative cases, dependencies, evidence, budget and a stop condition. Freeze the criteria first.
 3. Identify missing evidence. Propose independent experiments or changes. Prefer the least costly safe action that changes the decision. A passing example may need no edits.
 4. Let deterministic policy select eligible work by capability and available capacity. Provision a verified disposable worker for one operation. Record the project, exact revision, principal, authorization, reservation and native receipt. Read back uncertainty, retain refusals and dependent holds, and continue eligible independent work.
 5. Require review by a distinct principal on the exact head, current checks and verified protected integration where applicable. Test the frozen integration revision with an independent principal. A stalled acknowledgment or exhausted correction opens an owned investigation. Reconsider the plan after verified results.
-6. Keep one human-facing card per outcome. Verify the actual owner and decision on the current revision before resuming. Require human acceptance of the exact tested artifact. Treat spending, policy changes, cutover and production as separate decisions.
+6. Verify each child technically. Group compact API examples and browser screenshots on the Jira epic. Internal tasks need no human demonstration. Request one human review per demonstrable epic. Keep spending, policy changes, cutover and production separate.
 
 Use the same capability and receipt rules across projects and harnesses. The [delivery engine](../../DELIVERY.md), [opt-in supervisor](../../delivery-service.md) and [disposable command worker](../../command-worker.md) describe the current implementation and deployment limits.
 

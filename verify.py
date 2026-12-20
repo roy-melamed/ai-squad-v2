@@ -9,6 +9,8 @@ from ai_squad.v2.pilot import run_pilot
 
 
 REQUIRED = {
+    "epic_delivery": "test_supervisor_review_test_epic_then_repeat_scan",
+    "interview": "test_complete_conversation_is_enough",
     "paired_observation": "test_previously_delivered_action_never_replays",
     "live_recovery": "test_lost_worker_and_tracker_ack_recover_without_replay",
     "live_fence": "test_rollback_cannot_overlap_and_keeps_receipts",

@@ -1,6 +1,6 @@
 # Working agreement
 
-Treat each project as a distinct trust boundary. Read the complete specification and preserve its exact approved revision. Before work the human must explicitly approve the PRD in direct chat, a separate participant must record that decision and the coordinator must verify both. A changed PRD requires a new review.
+Treat each project as a distinct trust boundary. Follow [planning by conversation and review by epic](skills/squad-it/workflow.md). Explicitly use `grill-me` for planning. Resolved answers authorize the internal specification without any separate document approval. Human evidence review happens once on the Jira epic. Only technical checks and review are required for child completion.
 
 Use [the workflow skill](skills/squad-it/SKILL.md). Select the next operation from its unresolved criterion and required capability. Use a verified disposable worker bound to the project, repository, exact revision and reservation. Verify distinct implementation, review and test principals independently of the harness. Keep project identifiers, connections and model choices outside shared rules. Keep one dispatcher, independent technical review, current checks, protected integration, immutable testing, candidate-specific human acceptance and separate authorization for spending and deployment.
 
