@@ -65,7 +65,7 @@ class Worker:
 
     def provision(self, job):
         phase = job["packet"]["phase"]
-        principal = {"assess": "checker", "repair": "author", "review": "reviewer", "test": "tester"}[phase]
+        principal = {"assess": "checker", "repair": "author", "review": "reviewer", "test": "tester", "investigate": "auditor"}[phase]
         binding = {"project": job["project"], "repository": self.config["repository"],
                    "worker": phase + "-worker", "session": job["id"], "lease": "lease-" + job["id"],
                    "principal": principal, "verified": True, "capabilities": [phase]}

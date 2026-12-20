@@ -30,6 +30,8 @@ REQUIRED = {
 
 
 DELIVERY_REQUIRED = {
+    "coverage_investigation": "test_epics.EpicTests.test_scheduled_partial_coverage_runs_disposable_inspector_once",
+    "conversation": "test_conversation.Chat.test_socket_queue_dedup_bound_to_route_and_scope",
     "acceptance_coverage":
         "test_acceptance_coverage.Coverage.test_partial_pass_does_not_ask_owner_or_repeat_work",
     "unchanged_acceptance": "test_delivery_service.Supervisor.test_unchanged_assessment_reaches_acceptance",

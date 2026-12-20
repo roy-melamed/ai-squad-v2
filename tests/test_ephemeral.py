@@ -91,6 +91,7 @@ class Leases(unittest.TestCase):
         return [p.read_text().splitlines() for p in self.root.glob("*/events")]
 
     def test_restart_after_ack_does_not_restart_or_resend(self):
+        self.config.update(timeout=6, lease_seconds=20)
         self.start("ack")
         self.assertEqual(self.worker.discover("one", "repo"), [])
         # The caller exits while the worker is awaiting a result.
@@ -120,15 +121,24 @@ os._exit(0)
         (self.root / binding["lease"] / "continue").touch()
         for _ in range(100):
             result = self.worker.readback(job)
-            if result["status"] == "pass":
+            if result and result["status"] == "pass":
                 break
             time.sleep(0.01)
         self.assertEqual(result["status"], "pass")
         self.assertEqual(result["native_id"], ack["native_id"])
         self.assertEqual(result, self.worker.send(job, job["packet"]))
         retire = self.job("retire", binding)
-        receipt = self.worker.retire(retire)
+        reply = self.worker.retire(retire)
+        # The caller may lose a reply. Read the original reservation only.
+        deadline = time.monotonic() + 6
+        receipt = self.worker.readback(retire)
+        while receipt is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+            receipt = self.worker.readback(retire)
+        self.assertIsNotNone(receipt)
         self.assertEqual(receipt["status"], "pass")
+        if reply is not None:
+            self.assertEqual(reply, receipt)
         self.restart()
         self.assertEqual(receipt, self.worker.retire(retire))
         self.assertEqual(self.events(), [["start", "provision", "assess", "retire"]])

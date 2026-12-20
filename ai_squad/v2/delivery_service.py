@@ -58,6 +58,9 @@ def initialize(state, binding, *, historical=False):
                          project=state.name, owner=binding["jira"]["human"])
     folder = _folder(state, binding)
     folder.mkdir(mode=0o700)
+    if not historical or binding["prd"].get("kind") == "interview":
+        from .inspector import provision
+        provision(binding, folder)
     DeliveryLedger(folder, state.name)
     EphemeralWorker(folder, binding["worker"])
     with (folder / "manifest.json").open("x") as output:
@@ -130,6 +133,11 @@ def history(state, binding):
 
 def _verify(state, binding):
     return _verification(state, binding)[0]
+
+
+def _can_investigate(binding):
+    return any("investigate" in profile["capabilities"]
+               for profile in binding.get("worker", {}).get("profiles", []))
 
 
 def _coverage_policy(binding):
@@ -205,6 +213,16 @@ def _coverage_reader(binding):
         except (OSError, ValueError, RecursionError, TypeError):
             return None, names
 
+    verify.scope = lambda job, result: digest([
+        binding["engine"]["approval"], policy["requirements"][job["outcome"]], job, result,
+    ])
+    def fingerprint(job, result):
+        try:
+            return digest(private(root / (verify.scope(job, result) + ".json")))
+        except (OSError, ValueError, TypeError, RecursionError):
+            return None
+
+    verify.fingerprint = fingerprint
     return verify
 
 
@@ -422,6 +440,7 @@ class _Preview(delivery._Cycle):
             checks.integration = github.integration
         if "stage" in binding or "acceptance" in binding:
             checks = checks or SimpleNamespace()
+            checks.investigate = _can_investigate(binding)
             checks.test_coverage = _coverage_reader(binding)
             checks.epic_children = epics.groups(binding)
         super().__init__(binding["engine"], self, self, self, checks, observed_at, report)
@@ -475,7 +494,7 @@ class _Preview(delivery._Cycle):
             if preflight is not None:
                 phase = job["packet"]["phase"]
                 checks = self.config.get("repair_failed_checks")
-                allowed = (phase == "review" or (phase == "repair" and checks)
+                allowed = (phase in ("review", "investigate") or (phase == "repair" and checks)
                            or (phase == "test" and getattr(self.checks, "stage", None) is not None))
                 require(job["action"] == "provision" and allowed and preflight(),
                         "cannot preview an unverified candidate")
@@ -642,6 +661,7 @@ def _grant(state, binding, registry, document):
 class _Checks:
     def __init__(self, binding, ledger, fence):
         self.github = GitHubIntegration(binding["github"])
+        self.investigate = _can_investigate(binding)
         self.test_coverage = _coverage_reader(binding)
         self.epic_children = epics.groups(binding)
         self.adoptions = binding.get("adoptions", {})
@@ -703,6 +723,24 @@ class _Checks:
                 and action["id"] not in rows and packet["references"].count(reference) == 1
                 and marker["revision"] == proof["head"] == action["revision"]
                 and proof["base"] == job["revision"] and self.stage.failed_checks(action) == proof)
+
+    def gap_current(self, job):
+        packet = job["packet"]
+        gap = packet["gap"]
+        rows = self.ledger.rows()
+        prior = [(j, r) for j, r in rows if j["id"] == gap["source"]]
+        if len(prior) != 1:
+            return False
+        source, result = prior[0]
+        return (source["action"] in ("assess", "test") and result is not None
+                and all(source[k] == job[k] for k in ("project", "outcome", "criterion", "revision"))
+                and all(source["packet"][k] == packet[k] for k in
+                        ("repository", "generation", "input_revision", "integration"))
+                and packet["attempt"] == source["id"]
+                and packet["coverage_scope"] == self.test_coverage.scope(source, result)
+                and source["packet"]["binding"]["principal"] in packet["exclude"]
+                and (source["action"] == "assess" or self.proof_current(source))
+                and delivery._same_gap(self, source, result, gap))
 
     def proof_current(self, job, *, final_fence=lambda: True):
         """Reconstruct from durable receipts, even during split write recovery."""
@@ -830,6 +868,9 @@ def _scan(registry, document, project, slots):
             if job["action"] == "project":
                 # Split writes change the issue. Jira verifies their native history.
                 return checks.proof_current(job, final_fence=lambda: fence() == grant)
+            if (job["action"] in ("provision", "investigate") and job["packet"]["phase"] == "investigate"
+                    and not checks.gap_current(job)):
+                return False
             if (job["action"] in ("provision", "test") and job["packet"]["phase"] == "test"
                     and not checks.proof_current(job)):
                 return False
@@ -902,6 +943,12 @@ def _scan(registry, document, project, slots):
             return page
 
         observed = SimpleNamespace(read=read, apply=tracker.apply, readback=tracker.readback)
+        from . import conversation
+        try:
+            checks.queued = conversation.pending(registry.parent, binding)
+        except Exception:
+            checks.queued = {}
+            recovery_errors += 1
         report = scan_once(engine, ledger, observed, worker, checks, time.time)
         if tracker.epics and hasattr(checks, "admitted"):
             pending = {job["outcome"] for job in ledger.pending() if job["action"] in delivery._ACTIONS}
@@ -934,6 +981,10 @@ def _scan(registry, document, project, slots):
                 except (ValueError, KeyError, OSError, TypeError) as exc:
                     checks.diagnostics[epic] = "reconcile epic " + type(exc).__name__
                     recovery_errors += 1
+        try:
+            conversation.publish(registry.parent, binding, checks.queued, report, checks.diagnostics)
+        except Exception:
+            recovery_errors += 1
         # Only new workers consume broker slots. Never emit ticket or worker text.
         return dict(project=project, sent=worker.started, watermark=report["watermark"],
                     reservations=len(report["sent"]), reconciled=len(report["reconciled"]),

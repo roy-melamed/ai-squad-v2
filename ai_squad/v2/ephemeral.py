@@ -43,7 +43,7 @@ import threading
 import time
 
 
-_ACTIONS = ("assess", "repair", "review", "test")
+_ACTIONS = ("assess", "repair", "review", "test", "investigate")
 _LIMIT = 1_000_000
 _ERRORS = (ValueError, TypeError, KeyError, AttributeError, RecursionError, OSError,
            sqlite3.Error, subprocess.SubprocessError)

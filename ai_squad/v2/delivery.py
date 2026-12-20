@@ -12,7 +12,7 @@ from .live_ledger import Ledger
 
 
 _TERMINAL = ("pass", "fail", "refused")
-_WORK = ("assess", "repair", "review", "test")
+_WORK = ("assess", "repair", "review", "test", "investigate")
 _LOCAL = ("freeze", "input", "decision", "investigation", "policy-hold", "check-failure")
 _ACTIONS = (*_WORK, "provision", "retire", "project", "stage", "publish", "attest")
 
@@ -43,6 +43,17 @@ def _covered_result(checks, job, receipt, *, final_fence=None):
     if missing or not verified:
         return None, missing
     return receipt["evidence"] + "/coverage/" + verified, []
+
+
+def _gap(checks, source, result, missing):
+    return dict(source=source["id"], pin=_key(source, result), missing=missing,
+                observations=checks.test_coverage.fingerprint(source, result))
+
+
+def _same_gap(checks, source, result, gap):
+    covered, missing = _covered_result(checks, source, result)
+    return (not covered and bool(missing) and result["status"] == "pass"
+            and gap == _gap(checks, source, result, missing))
 
 
 def _integer(value):
@@ -132,7 +143,8 @@ def _terminal(receipt):
 
 def _guarded(job):
     packet = job["packet"]
-    return ((job["action"] in ("test", "provision") and "retest" in packet)
+    return ((job["action"] in ("investigate", "provision") and "gap" in packet)
+            or (job["action"] in ("test", "provision") and "retest" in packet)
             or (job["action"] in ("repair", "provision") and "failed_check" in packet)
             or (job["action"] in ("review", "provision") and "review_supplement" in packet))
 
@@ -424,7 +436,7 @@ class _Cycle:
         return None, None
 
     def _start_work(self, item, phase, attempt, candidate, excluded, references, integration, revisions, review,
-                    failed=None, supplement=None, retest=None):
+                    failed=None, supplement=None, retest=None, gap=None):
         provision, found = self._phase_record(item, "provision", phase, attempt)
         if provision:
             if not _terminal(found):
@@ -460,6 +472,10 @@ class _Cycle:
             "expected": item["expected"], "references": references,
             "exclude_revisions": revisions, "integration": integration,
         }
+        if phase == "investigate":
+            packet["gap"] = gap
+            source, result = self.jobs[gap["source"]]
+            packet["coverage_scope"] = self.checks.test_coverage.scope(source, result)
         if phase == "test" and retest:
             packet["retest"] = retest
         if phase == "review" and supplement:
@@ -516,6 +532,15 @@ class _Cycle:
                 changed = _encode(proof) != _encode(integration)
                 return not changed
 
+        if phase == "investigate":
+            def preflight():
+                nonlocal changed
+                source, result = self.jobs[gap["source"]]
+                proof = self._proof(item, review["revision"], review) if review else None
+                changed = (_encode(proof) != _encode(integration)
+                           or not _same_gap(self.checks, source, result, gap))
+                return not changed
+
         if binding is None:
             available = getattr(self.worker, "available", None)
             if available is not None and available(
@@ -546,6 +571,8 @@ class _Cycle:
                 return "failed check requires reconciliation"
             if phase == "test":
                 return "current CI and protected integration"
+            if phase == "investigate":
+                return "coverage changed before investigation"
             return "existing change requires reconciliation"
         return None
 
@@ -618,8 +645,8 @@ class _Cycle:
                 return None
         return proof
 
-    def _cancel_unused_test(self, item, attempt):
-        job, receipt = self._phase_record(item, "provision", "test", attempt)
+    def _cancel_unused_test(self, item, attempt, phase="test"):
+        job, receipt = self._phase_record(item, "provision", phase, attempt)
         if not receipt or receipt["status"] != "pass":
             return
         binding = receipt["binding"]
@@ -638,7 +665,7 @@ class _Cycle:
                 continue
             # Recover a completed retest lease even when a later change to
             # integration evidence prevents replaying its decision path.
-            if action in _WORK and (stale or receipt["status"] == "refused" or "retest" in packet):
+            if action in _WORK and (stale or receipt["status"] == "refused" or "retest" in packet or "gap" in packet):
                 if packet["generation"] != self.config["generation"]:
                     # The original grant owns its cleanup authority.
                     continue
@@ -718,6 +745,53 @@ class _Cycle:
         if not self._record(marker):
             raise ValueError("unconfirmed CI failure record")
         return marker
+
+    def _gap_view(self, item, source, result, missing, excluded, revisions, review, run):
+        """One independent diagnostic per original passing receipt. Never replay the test."""
+        key, revision = source["id"], source["revision"]
+        gap = _gap(self.checks, source, result, missing)
+        phase = "investigate"
+        job, receipt = self._phase_record(item, phase, phase, key)
+        provision, ready = self._phase_record(item, "provision", phase, key)
+        last = result["evidence"]
+
+        def view(state, action, owner=None):
+            return self._view(item, state, action, candidate=revision, last=last, owner=owner)
+
+        if job:
+            if not _terminal(receipt):
+                if receipt and receipt["status"] == "received":
+                    return view("active", phase, self.config["coordinator"])
+                return view("held", "investigation readback")
+            if (job["revision"] != revision or job["packet"]["gap"] != gap
+                    or job["packet"]["binding"]["principal"] in excluded):
+                return view("held", "reconcile changed investigation evidence")
+            # A diagnostic can identify a prerequisite. Only the independent
+            # coverage reader can turn its source into a verified result.
+            last = receipt["evidence"]
+            finding = last.partition("/")[0]
+            reason = {"simulation-only": "Test adapter uses simulation. Connect a live verifier for ",
+                      "missing-record": "Restore the signed observation record for ",
+                      "access-required": "Enable an authorized verifier for ",
+                      "environment-missing": "Restore the test environment for ",
+                      "invalid-proof": "Reconcile invalid proof for "}.get(
+                          finding, "Reconcile missing evidence for ")
+            return view("held", reason + ", ".join(missing))
+        if provision:
+            if provision["id"] in self._cancelled(item):
+                return view("held", "coverage investigation cancelled")
+            if not ready or ready["status"] != "pass":
+                return view("held", "investigation provision readback")
+            if provision["packet"]["gap"] != gap or provision["revision"] != revision:
+                if run:
+                    self._cancel_unused_test(item, key, phase)
+                return view("held", "reconcile changed investigation scope")
+        if run:
+            reason = self._start_work(item, phase, key, revision, excluded, [last],
+                                      source["packet"]["integration"], revisions, review, gap=gap)
+            if reason:
+                return view("held", reason)
+        return view("open", phase, item["owner"])
 
     def _evaluation(self, item, run):
         view = lambda state, action, **fields: self._view(item, state, action, **fields)
@@ -817,6 +891,8 @@ class _Cycle:
                         self._cancel_unused_test(item, attempt)
                         if not retest:
                             self._cancel_unused_test(item, attempt + 1)
+                        for prior, _ in self._records(item, "test"):
+                            self._cancel_unused_test(item, prior["id"], "investigate")
                     return view("held", "current CI and protected integration", candidate=candidate, last=last)
                 candidate = integration["frozen"]
                 if candidate not in revisions:
@@ -847,6 +923,8 @@ class _Cycle:
             if phase == "review" and job["packet"].get("review_supplement") != supplement:
                 return view("held", "review context changed", candidate=candidate, last=last)
             if job["revision"] != candidate:
+                if run:
+                    self._cancel_unused_test(item, job["id"], "investigate")
                 return view("held", "candidate mismatch", candidate=candidate, last=last)
             if not _terminal(receipt):
                 acknowledged = receipt is not None and receipt["status"] == "received"
@@ -956,14 +1034,25 @@ class _Cycle:
                 phase = "test"
                 continue
             if phase == "test" and _encode(job["packet"]["integration"]) != _encode(integration):
+                if run:
+                    self._cancel_unused_test(item, job["id"], "investigate")
                 return view("held", "frozen integration evidence changed", candidate=candidate, last=last)
             # A passing harness can exercise only part of the frozen outcome.
             # Check coverage on every scan, including when consuming an owner reply.
             covered, missing = _covered_result(self.checks, job, receipt)
             if not covered:
                 reason = "Verify required evidence for " + ", ".join(missing)
-                return {**view("investigation", reason, candidate=candidate, last=last),
-                        **self._investigation(item, job, reason)}
+                timeline = self._investigation(item, job, reason)
+                if missing and getattr(self.checks, "investigate", False):
+                    return self._gap_view(item, job, receipt, missing, producers | {principal},
+                                          revisions, review, run)
+                return {**view("investigation", reason, candidate=candidate, last=last), **timeline}
+            for action in ("provision", "investigate"):
+                related, response = self._phase_record(item, action, "investigate", job["id"])
+                if related and not _terminal(response):
+                    return view("held", "investigation readback", candidate=candidate, last=last)
+            if run:
+                self._cancel_unused_test(item, job["id"], "investigate")
             last = covered
             if item["id"] in getattr(self.checks, "epic_children", {}):
                 return view("verified", "review on epic", candidate=candidate, last=last)
@@ -1005,7 +1094,10 @@ class _Cycle:
 
     def run(self, outcomes):
         self.recover()
-        for item in sorted(outcomes.values(), key=lambda value: value["id"]):
+        queued = getattr(self.checks, "queued", {})
+        for item in sorted(outcomes.values(), key=lambda value: (
+            value["id"] not in queued, queued.get(value["id"], 0), value["id"],
+        )):
             self.current_item = item
             try:
                 view = self._evaluation(item, run=True)
