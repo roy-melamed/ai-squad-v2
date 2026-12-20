@@ -616,7 +616,7 @@ for line in sys.stdin:
             peer[section].update(project="AAA", repository="foreign/repo", generation="e" * 64)
         peer_state = self.root / "AAA"
         peer_state.mkdir(mode=0o700)
-        runner.initialize(peer_state, peer)
+        runner.initialize(peer_state, peer, historical=True)
         self.document["projects"]["AAA"] = peer
         write(self.registry, self.document)
         result = self.run_mode(expected=1)
@@ -663,7 +663,7 @@ for line in sys.stdin:
         self.assertEqual(runner._live(self.folder), 0)
 
     def prepare(self):
-        self.folder = runner.initialize(self.state, self.binding)
+        self.folder = runner.initialize(self.state, self.binding, historical=True)
         write(self.folder / "authorization.json", self.grant)
 
     def run_mode(self, mode="once", *, expected=0):
@@ -900,7 +900,7 @@ for line in sys.stdin:
             peer[key].update(project="AAA", repository="other/repo", generation="f"*64)
         peer_state = self.root / "AAA"
         peer_state.mkdir(mode=0o700)
-        other = runner.initialize(peer_state, peer)
+        other = runner.initialize(peer_state, peer, historical=True)
         # The peer has no grant. Its outstanding lease must still count.
         self.document["projects"]["AAA"] = peer
         write(self.registry, self.document)
@@ -957,7 +957,7 @@ for line in sys.stdin:
             older[key]["generation"] = "e"*64
         older["holds"] = older["jira"]["holds"] = ["ABC-1"]
         older["jira"]["routes"] = {}
-        runner.initialize(self.state, older)
+        runner.initialize(self.state, older, historical=True)
         self.binding["history"], _ = runner.history(self.state, self.binding)
         with self.assertRaises(ValueError):
             runner.shadow(self.state, self.binding)

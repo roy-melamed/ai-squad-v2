@@ -1,5 +1,7 @@
 # AI Squad V2
 
+[Start with Grill Me and review the result on one Jira epic](skills/squad-it/workflow.md). The squad works from your answers, keeps its technical specification internally and collects short, concrete examples on the epic. [Configure the supervisor](delivery-service.md#interviews-and-epics).
+
 What should an AI system do when the software already meets the specification? Try the last-seat experiment. Two customers request the last reservation at the same instant. One implementation grants it twice. The other needs no change.
 
 The **isolated pilot** runs separately from the [opt-in delivery supervisor](delivery-service.md). The scheduler, SQLite journals, concurrent booking requests and lost-response recovery run locally. The approvals, Jira service, model replies, integration checks and worker identities are fixtures. The examples require no credentials. The package uses the Python standard library and POSIX file locks. Use Python 3.10 or later on Linux or macOS.
@@ -72,6 +74,6 @@ Follow the [handover procedure](HANDOVER.md) before live use. Match live inputs
 read-only, preserve earlier receipts, decisions and holds, verify operational
 limits, and independently review and test the frozen delivery release. Obtain
 explicit activation authority for each named project and exact tested revision.
-Human acceptance binds the exact tested outcome. Inhibit the old writer before
+Human acceptance binds the tested epic revision set. Inhibit the old writer before
 starting its replacement. On rollback, fence the new writer and reconcile
 outstanding effects before restoring the previous one.

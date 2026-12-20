@@ -54,7 +54,10 @@ def checked(tool, *args):
     return _decode(output)
 
 
-def approval(tool, doc, repository):
+def approval(tool, doc, repository, *, project=None, owner=None):
+    if doc.get("kind") == "interview" and project and owner:
+        from .interview import check_file
+        return check_file(tool, doc, repository, project, owner)
     path = Path(doc["path"])
     meta = _decode(path.with_name("PRD.approval.json").read_bytes())
     require(path.is_absolute() and path.name == "PRD.md" and doc["repository"] == repository
@@ -71,7 +74,8 @@ def valid_routes(binding, tracker):
             doc = route["approval"]
             fingerprint = digest(doc)
             if fingerprint not in checks:
-                approval(binding["gate"], doc, binding["repository"])
+                approval(binding["gate"], doc, binding["repository"],
+                         project=policy.get("project"), owner=binding.get("jira", {}).get("human"))
                 checks[fingerprint] = True
             require(all(file_hash(path) == expected for path, expected in route["pins"].items()),
                     "changed evidence")

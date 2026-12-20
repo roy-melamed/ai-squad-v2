@@ -125,6 +125,7 @@ _ACTIVE_PHASES = ("assess", "repair", "review", "test")
 
 class DeliveryJira:
     def __init__(self, config, *, authorize=None, ledger=None, authorize_comment=None, predecessors=None):
+        self.epics = {}
         self.predecessors = predecessors or {}
         self.ledger = ledger
         self.authorize_comment = authorize_comment
@@ -234,6 +235,9 @@ class DeliveryJira:
         path = "issue/" + route["id"]
         names = ["project", "status", "updated", "assignee", "labels", "issuelinks",
                  "summary", "description"]
+        parent = next((epic for epic, plan in self.epics.items() if key in plan["children"]), None)
+        if parent:
+            names.append("parent")
         if c["field"]:
             names.append(c["field"])
         row = reader._api(path, fields=",".join(names))
@@ -281,6 +285,21 @@ class DeliveryJira:
                     question=route.get("question"), replies=replies if valid else [])
         fields["_guard"] = digest([fields.get("summary"), fields.get("description"),
                                    fields["issuelinks"], comments])
+        if parent:
+            plan = self.epics[parent]
+            linked = (fields.get("parent") or {})
+            member = linked.get("key") == parent and linked.get("id") == plan["id"]
+            done = (status == plan["complete"] and fields["status"]["name"] == c["excluded"][plan["complete"]])
+            migrated = plan.get("migrated", {}).get(key) == fields["_guard"]
+            if done or (migrated and status == c["states"]["investigation"]
+                        and fields["status"]["name"] == c["active"][status]):
+                valid = (owner == plan["agent_role"] and reader._account(fields["assignee"]) == "agents"
+                         and fields["assignee"].get("active") is True
+                         and not any(r["decision"] in ("accept", "reject") for r in replies)
+                         and (not done or fields["status"]["statusCategory"]["key"] == "done"))
+            valid = valid and member
+            item.update(held=key in c["holds"] or not valid, technical_complete=done,
+                        epic_guard=digest([fields["_guard"], parent, plan["id"]]))
         return item, fields, marker, valid
 
     def read(self):

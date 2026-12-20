@@ -14,7 +14,7 @@ owner-only files (0600). Its JSON object contains a positive integer
 `capacity` and a `projects` object keyed by project code. Each binding contains
 
 * `engine` with project, repository (`owner/name`), generation (fresh 64 lowercase
-  hex characters), approval (PRD digest), human (verified Jira account ID),
+  hex characters), approval (interview digest for new work), human (verified Jira account ID),
   coordinator, max_repairs, capacity, next_check_seconds and investigation_seconds.
 * `jira`, `worker` and `github` according to the module descriptions for
   [DeliveryJira](ai_squad/v2/delivery_jira.py),
@@ -25,7 +25,7 @@ owner-only files (0600). Its JSON object contains a positive integer
   duration above the poll interval plus the measured worst-case scan and
   operation times. Isolate each trusted executable, account and workspace using
   deployment controls. The worker adapter cannot confine an executable.
-* `prd` and `handover` with full approved metadata, `gate` and `interlock` with
+* `prd` and `handover` with verified metadata, `gate` and `interlock` with
   absolute `path` and SHA-256 `digest` of each trusted Python verifier.
 * `queue` and `checkpoint` for the old monitor, `predecessor` equal to
   `dispatch.digest(Ledger.rows())` of the assessment ledger in the project
@@ -61,7 +61,7 @@ bindings without the map retain their active status and marker format.
 Set the project binding's `intake` object by immutable Jira key. Each entry
 contains the absolute `path` and exact-byte `sha256` of an owner-only plan.
 The activation grant binds the whole project configuration, including these
-pins. The plan binds the project, repository, PRD approval, generation,
+pins. The plan binds the project, repository, specification digest, generation,
 immutable issue, original saved assessment route, both exact terminal receipt
 digests, and the new candidate, criterion and expected behavior.
 
@@ -69,7 +69,7 @@ Intake requires a settled assessment and its verified reporting receipt.
 The assessment's old revision is its observation digest. New work uses
 the planned candidate. The plan must verify a changed pin at the original
 content path, a distinct source commit, or a distinct criterion whose expected
-behavior is one complete sentence from the exact approved PRD. The recorded
+behavior is one complete sentence from the verified internal specification. The recorded
 legacy instruction stays bound to the prior route and receipt. The prior
 disposition must be `awaiting new evidence` or `already reserved`. Jira text, comment timing, and a generation or name change
 supply no material evidence. The supervisor verifies the pins at comparison,
@@ -394,3 +394,59 @@ same checks apply during read-only comparison. The comparison decision
 includes a coverage digest of the ordered names, assessment and test
 proofs, last result and question, including during pending Jira recovery. No evidence file grants
 spending, release authority, or permission to run a new test.
+
+## Interviews and epics
+
+Follow [the planning skill](skills/squad-it/workflow.md). New delivery projects
+use `initialize(state, binding)`. The explicit historical import mode is only
+for reconstructing existing deployments. It preserves old receipts. It cannot
+convert an archived decision into a new interview.
+
+* The existing `prd` storage slot now holds a private interview reference with
+  `kind: interview`, absolute `path`, `repository` and file `sha256`. The file
+  contains `schema: grill-me/1`, project, repository, verified owner ID, the
+  internal specification, an empty list named `open` and nonempty `rounds`.
+  Each round binds questions, answer, author and unique native source.
+  The pinned operator adapter receives `--interview PATH`. It must authenticate
+  the original exchange, check every material answer and its interpretation,
+  and return the canonical JSON digest of the verified brief. Do not use
+  a tool that simply hashes its input. The adapter and source records are
+  outside worker control. Use the same reference for an interview covering
+  handover planning. Runtime grants are still independently verified.
+* Create one dedicated Jira epic per outcome and set each task's parent.
+  Discover and verify the technical completion status in the Done category.
+  Explicitly exclude all human or release statuses from automation through
+  `human_only`. Configure the epic in the project registry before comparison.
+  For example, one project could use the following binding fragment.
+
+```json
+{
+  "epics": {
+    "ABC-1": {
+      "id": "101", "type": "7", "complete": "25", "agent_role": "worker",
+      "children": {"ABC-2": "ui", "ABC-3": "api", "ABC-4": "internal"}
+    }
+  }
+}
+```
+
+Every active technical route appears exactly once. `both` requires the API
+example and the browser image. Technical coverage applies to internal tasks too.
+A migrated task may bind its prior content and comment digest in `migrated`.
+A reviewed migration may pin the digest of its previous epic description in
+`previous_description`. An unrelated description is never replaced.
+
+For each demonstrable outcome the trusted test adapter saves a sanitized
+`<scope>.example.json` in the private coverage directory. The canonical scope
+is the digest of the ordered project, repository, generation, specification
+digest, child key, candidate, verified last result and demonstration kind.
+Include `scope`, `redacted: true` and `mode` (live, offline or simulated).
+The `api` object has method, path, payload, status and result. Browser captures
+supply `source: browser` and `png` equal to the SHA-256 filename of the private
+image. Capture only non-sensitive examples. String filtering is an additional
+check and cannot sanitize arbitrary data or inspect screenshot pixels.
+
+The writer checks actual Jira membership, frozen proofs and image bytes.
+Reservations survive a lost response. Reconcile missing receipts before
+another attempt. An epic review is a request for the owner's decision,
+never an automatic acceptance, release or permission to spend.

@@ -12,7 +12,7 @@ import stat
 import sys
 import time
 
-from . import delivery, intake, service, successor
+from . import delivery, epics, intake, service, successor
 from .broker import run_cycle
 from .existing import ExistingChanges
 from .delivery import DeliveryLedger, scan_once
@@ -48,8 +48,14 @@ def _manifest(binding):
                 binding=digest(binding))
 
 
-def initialize(state, binding):
+def initialize(state, binding, *, historical=False):
     """Offline helper under both operator locks. Never called on startup or restart."""
+    if not historical or binding["prd"].get("kind") == "interview":
+        require(binding["prd"].get("kind") == "interview" and epics.groups(binding),
+                "new projects require a completed interview and Jira epics")
+        _coverage_policy(binding)
+        service.approval(binding["gate"], binding["prd"], binding["engine"]["repository"],
+                         project=state.name, owner=binding["jira"]["human"])
     folder = _folder(state, binding)
     folder.mkdir(mode=0o700)
     DeliveryLedger(folder, state.name)
@@ -204,6 +210,7 @@ def _coverage_reader(binding):
 
 def _verification(state, binding):
     _coverage_policy(binding)
+    epics.groups(binding)
     engine, jira = binding["engine"], binding["jira"]
     project = state.name
     require(all(adapter[key] == engine[key]
@@ -254,7 +261,10 @@ def _verification(state, binding):
             "unbound diagnostic outcome")
     for key in ("prd", "handover"):
         doc = binding[key]
-        service.approval(binding["gate"], doc, engine["repository"] if key == "prd" else doc["repository"])
+        if doc.get("kind") == "interview":
+            service.approval(binding["gate"], doc, engine["repository"], project=project, owner=jira["human"])
+        else:
+            service.approval(binding["gate"], doc, engine["repository"] if key == "prd" else doc["repository"])
     queue = inspect_queue(binding["queue"])
     require(queue["project"] == project and not queue["unresolved_operations"]
             and queue["checkpoint"] == binding["checkpoint"], "legacy checkpoint changed")
@@ -413,6 +423,7 @@ class _Preview(delivery._Cycle):
         if "stage" in binding or "acceptance" in binding:
             checks = checks or SimpleNamespace()
             checks.test_coverage = _coverage_reader(binding)
+            checks.epic_children = epics.groups(binding)
         super().__init__(binding["engine"], self, self, self, checks, observed_at, report)
 
     def _external(self, item, action, run):
@@ -517,6 +528,7 @@ def propose(state, binding, observed_at):
 
     evidence = evidence_snapshot()
     tracker = DeliveryJira(binding["jira"], predecessors=bridges)
+    tracker.epics = binding.get("epics", {})
     page = tracker.read()
     engine = binding["engine"]
     outcomes = delivery._snapshot(page, engine)
@@ -546,6 +558,10 @@ def propose(state, binding, observed_at):
             # Bind the proof and question even when the next operation is unchanged.
             names = binding["acceptance"]["requirements"].get(key)
             item["decision"]["coverage"] = digest([names, evidence.get(key), view["last_result"], view["question"]])
+    for key, epic in epics.groups(binding).items():
+        items[key]["decision"]["epic"] = epic
+        items[key]["decision"]["plan"] = digest(binding["epics"][epic])
+        items[key]["decision"]["result"] = digest(preview.report["outcomes"][key]["last_result"])
     require((blocked, bridges) == _verification(state, binding), "intake evidence changed during comparison")
     require(rows == (_rows(folder, state.name) if os.path.lexists(folder) else []),
             "delivery journal changed during comparison")
@@ -613,6 +629,7 @@ class _Checks:
     def __init__(self, binding, ledger, fence):
         self.github = GitHubIntegration(binding["github"])
         self.test_coverage = _coverage_reader(binding)
+        self.epic_children = epics.groups(binding)
         self.adoptions = binding.get("adoptions", {})
         self.existing = ExistingChanges(self.github, self.adoptions)
         self.diagnostics = {}
@@ -683,7 +700,7 @@ class _Checks:
                 and j["packet"]["input_revision"] == item["revision"]]
         if job["action"] == "project":
             view = packet["intent"]["projection"]
-            if view["state"] not in ("acceptance", "accepted"):
+            if view["state"] not in ("acceptance", "accepted", "verified"):
                 return final_fence()
 
             def matches_result(work, result, *, final=False):
@@ -842,6 +859,7 @@ def _scan(registry, document, project, slots):
 
         tracker = DeliveryJira(binding["jira"], authorize=permitted, ledger=ledger,
                                authorize_comment=follow_on, predecessors=bridges)
+        tracker.epics = binding.get("epics", {})
         checks = _Checks(binding, ledger, fence)
         recovery_errors = 0
         for job in ledger.pending():
@@ -871,6 +889,36 @@ def _scan(registry, document, project, slots):
 
         observed = SimpleNamespace(read=read, apply=tracker.apply, readback=tracker.readback)
         report = scan_once(engine, ledger, observed, worker, checks, time.time)
+        if tracker.epics and hasattr(checks, "admitted"):
+            pending = {job["outcome"] for job in ledger.pending() if job["action"] in delivery._ACTIONS}
+            from .epic_jira import Board
+
+            def current(key, view):
+                item, _, _, valid = tracker._issue(key)
+                initial = checks.admitted[key]
+                if not (valid and item["authorized"] and item["dependencies_ready"]
+                        and not item["held"] and key not in intake_holds()
+                        and item["epic_guard"] == initial["epic_guard"]):
+                    return False
+                # Reuse the ordinary frozen proof check without dispatching a projection.
+                packet = dict(generation=engine["generation"], input_revision=item["revision"],
+                              intent=dict(projection=view))
+                query = dict(outcome=key, criterion=item["criterion"], action="project", packet=packet)
+                return checks.proof_current(query, final_fence=lambda: fence() == grant)
+
+            for epic, plan in tracker.epics.items():
+                try:
+                    views = report["outcomes"]
+                    ready = {k: views[k] for k in plan["children"]
+                             if views.get(k, {}).get("state") == "verified"}
+                    if ready and pending.isdisjoint(plan["children"]):
+                        def allowed():
+                            return all(current(k, v) for k, v in ready.items()) and fence() == grant
+                        board = Board(tracker, folder / "epic-journal", allowed)
+                        checks.diagnostics[epic] = epics.reconcile(board, binding, epic, views, current)
+                except (ValueError, KeyError, OSError, TypeError) as exc:
+                    checks.diagnostics[epic] = "reconcile epic " + type(exc).__name__
+                    recovery_errors += 1
         # Only new workers consume broker slots. Never emit ticket or worker text.
         return dict(project=project, sent=worker.started, watermark=report["watermark"],
                     reservations=len(report["sent"]), reconciled=len(report["reconciled"]),

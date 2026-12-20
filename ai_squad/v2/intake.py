@@ -7,6 +7,7 @@ import re
 import stat
 
 from .dispatch import digest
+from .interview import specification
 from .service import _decode, require
 
 
@@ -57,7 +58,7 @@ def _material(plan, prior, prd):
         if (set(entry) != {"kind", "sentence"} or sentence != plan["expected"]
                 or not all(isinstance(value, str) and value == value.strip()
                            and value.isprintable() and _words(value) for value in (old_id, new_id))
-                or _words(old_id) == _words(new_id) or not _sentence(prd.decode(), sentence)):
+                or _words(old_id) == _words(new_id) or not _sentence(specification(prd), sentence)):
             return False
         # The legacy instruction need not be quoted in the PRD.
         return " " + " ".join(_words(sentence)) + " " not in " " + old_words + " "
