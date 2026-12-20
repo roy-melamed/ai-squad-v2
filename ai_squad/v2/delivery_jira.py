@@ -120,7 +120,7 @@ def _decode(lines):
     return projection
 
 
-_ACTIVE_PHASES = ("assess", "repair", "review", "test")
+_ACTIVE_PHASES = ("assess", "repair", "review", "test", "investigate")
 
 
 class DeliveryJira:
@@ -327,6 +327,9 @@ class DeliveryJira:
         state = projection["state"]
         _check(state in ("active", "decision", "held", "open", "investigation", "acceptance", "accepted"),
                "unknown projection")
+        # A coverage investigation is a separate read-only QA operation.
+        if state in ("open", "active") and projection["next_action"] == "investigate":
+            projection = dict(projection, next_action="test")
         if state == "open" and projection["next_action"] in config.get("queued_by_phase", {}):
             return config["queued_by_phase"][projection["next_action"]]
         if state == "active" and "active_by_phase" in config:

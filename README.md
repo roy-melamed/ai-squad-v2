@@ -77,3 +77,5 @@ explicit activation authority for each named project and exact tested revision.
 Human acceptance binds the tested epic revision set. Inhibit the old writer before
 starting its replacement. On rollback, fence the new writer and reconcile
 outstanding effects before restoring the previous one.
+
+See [terminal chat, model adapters and missing evidence](conversation.md).

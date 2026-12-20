@@ -73,3 +73,13 @@ results distinct. During migration compare retained evidence against the
 same checklist. Investigate missing observations even when a runner exits
 successfully. Never repeat a one-time effect just to populate a record.
 See [acceptance coverage](../../delivery-service.md#require-evidence-for-each-acceptance-criterion).
+
+### Investigation and conversation
+
+Use the [private project chat](../../conversation.md) for status, planning and
+requests to check enrolled work. A model answer is untrusted text. Only the
+scheduler may reserve work. Never use a manual worker prompt as a queue.
+Install a separate read-only investigator for missing observations. Inspect
+its result once and keep an unmet prerequisite explicit with automation. A
+successful diagnosis never substitutes for an observation. Preserve all
+refusals, test limits and prior reservations.

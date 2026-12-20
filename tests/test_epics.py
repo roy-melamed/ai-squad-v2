@@ -182,6 +182,28 @@ class EpicTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             runner._verification(s.state, self.b)
 
+    def test_scheduled_partial_coverage_runs_disposable_inspector_once(self):
+        from ai_squad.v2 import inspector
+        s = self.s
+        inspector.provision(self.b, s.root)
+        tracker = runner.DeliveryJira(self.c)
+        tracker.epics = self.b["epics"]
+        self.b["watermark"] = tracker.read()["watermark"]
+        supervisor.write(s.registry, s.document)
+        s.grant["binding"] = digest(self.b)
+        s.prepare()
+        with patch("ai_squad.v2.epic_jira.Board", return_value=self):
+            for _ in range(18):
+                report = s.run_mode()["reports"]["ABC"]
+            self.assertEqual(report["states"]["ABC-1"], "held")
+            rows = runner._rows(s.folder, "ABC")
+            jobs = [(j, r) for j, r in rows if j["action"] == "investigate"]
+            self.assertEqual(len(jobs), 1, [(j["action"], r and r["status"]) for j, r in rows])
+            self.assertEqual(jobs[0][1]["status"], "pass")
+            self.assertTrue(jobs[0][1]["evidence"].startswith("missing-record/"))
+            self.assertEqual(runner._live(s.folder), 0)
+            self.assertEqual(self.moves, [])
+
     def test_supervisor_review_test_epic_then_repeat_scan(self):
         s = self.s
         tracker = runner.DeliveryJira(self.c)
