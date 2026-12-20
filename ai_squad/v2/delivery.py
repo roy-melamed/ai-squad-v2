@@ -728,6 +728,9 @@ class _Cycle:
             return view("held", "changed approval, criterion or stale input")
 
         records = self._records(item, current=False)
+        if item["id"] in getattr(self.checks, "epic_children", {}) and any(
+                reply.get("decision") in ("accept", "reject") for reply in item["replies"]):
+            return view("held", "earlier ticket decision requires reconciliation")
         if not self._decisions_current(item):
             return view("held", "consumed reply missing, changed or conflicting", owner=self.config["human"])
         if item.get("technical_complete") and run:

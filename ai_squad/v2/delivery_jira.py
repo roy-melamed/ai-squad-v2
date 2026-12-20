@@ -293,11 +293,11 @@ class DeliveryJira:
             migrated = plan.get("migrated", {}).get(key) == fields["_guard"]
             if done or (migrated and status == c["states"]["investigation"]
                         and fields["status"]["name"] == c["active"][status]):
-                valid = (owner == plan["agent_role"] and reader._account(fields["assignee"]) == "agents"
+                valid = (owner in (plan["agent_role"], expected_owner) and account == "agents"
+                         and reader._account(fields["assignee"]) == "agents"
                          and fields["assignee"].get("active") is True
-                         and not any(r["decision"] in ("accept", "reject") for r in replies)
                          and (not done or fields["status"]["statusCategory"]["key"] == "done"))
-            valid = valid and member
+            valid = valid and member and not any(r["decision"] in ("accept", "reject") for r in replies)
             item.update(held=key in c["holds"] or not valid, technical_complete=done,
                         epic_guard=digest([fields["_guard"], parent, plan["id"]]))
         return item, fields, marker, valid

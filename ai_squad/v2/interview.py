@@ -44,8 +44,27 @@ def check_file(tool, doc, repository, project, owner):
             "missing interview identity")
     require(sha256(path.read_bytes()).hexdigest() == doc["sha256"], "changed interview")
     brief = private(path)
-    validate(brief, repository=repository, project=project, owner=owner,
-             verify=lambda _: checked(tool, "--interview", str(path)))
+
+    def verify(value):
+        if "interviews" not in tool:
+            return checked(tool, "--interview", str(path))
+        # The original channel adapter, never a worker or an issue, owns this
+        # private export directory. A policy pin alone cannot invent answers.
+        root = Path(tool["interviews"])
+        info = root.lstat()
+        require(root.resolve() == root and root.is_dir() and info.st_uid == path.stat().st_uid
+                and not info.st_mode & 0o077 and not path.is_relative_to(root),
+                "invalid conversation archive")
+        refs = [r["source"] for r in value["rounds"]]
+        key = digest([repository, project, owner, refs])
+        source = private(root / (key + ".json"))
+        require(source["project"] == project and source["repository"] == repository
+                and source["owner"] == owner and source["rounds"] == value["rounds"]
+                and source["resolved"] is True and source["revoked"] is False,
+                "original answers unavailable")
+        return source["brief"]
+
+    validate(brief, repository=repository, project=project, owner=owner, verify=verify)
     require(brief == private(path) and sha256(path.read_bytes()).hexdigest() == doc["sha256"],
             "changed interview")
 

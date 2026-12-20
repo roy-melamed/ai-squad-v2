@@ -46,9 +46,17 @@ class EpicTests(unittest.TestCase):
         self.api = dict(method="POST", path="/booking", payload={"seat": 1}, status=201, result={"ok": True})
         self.parent = dict(issuetype={"hierarchyLevel": 1, "id": "7"}, status={"id": "20"})
         self.moves, self.lines = [], []
+        self.preview = False
 
     def confirm_owner(self, fields, role):
         self.assertIn(role, ("human", "worker"))
+
+    def latest(self, key):
+        self.directory = self.s.root
+        return Board.latest(self, key)
+
+    def technical_owner(self, fields):
+        return "worker"
 
     def members(self, epic):
         return {key: route["id"] for key, route in self.c["routes"].items()}
@@ -65,10 +73,12 @@ class EpicTests(unittest.TestCase):
 
     def evidence(self, key, ident, lines, **kwargs):
         self.lines = lines
+        self.parent["description"] = lines
+        return digest(lines)
 
-    def record(self, key, token, proofs, terminal):
+    def record(self, key, token, proofs, terminal, description):
         self.directory = self.s.root
-        Board.record(self, key, token, proofs, terminal)
+        Board.record(self, key, token, proofs, terminal, description)
 
     @property
     def c(self):
@@ -120,8 +130,12 @@ class EpicTests(unittest.TestCase):
         self.assertEqual(self.rollup(), "review")
         self.assertEqual(self.lines, ['ABC-1 · offline · POST /booking {"seat":1} → 201 {"ok":true}'])
         self.view["last_result"] = "changed"
-        with self.assertRaises(FileNotFoundError):
-            self.rollup()
+        self.assertEqual(self.rollup(), "withdrawn")
+        self.capture(self.view)
+        self.assertEqual(self.rollup(), "review")
+        self.assertEqual(self.moves[-1], ("ABC-2", "22", "human"))
+        self.view["state"] = "investigation"
+        self.assertEqual(self.rollup(), "withdrawn")
         for data in (dict(path="/booking?token=x"), dict(payload={"Authorization": "test"}),
                      dict(result="story " * 90), dict(status=True)):
             with self.assertRaises(ValueError):
@@ -148,12 +162,22 @@ class EpicTests(unittest.TestCase):
         self.b["prd"] = dict(kind="interview", repository=self.c["repository"], path=str(path),
                              sha256=service.file_hash(path))
         self.b["engine"]["approval"] = self.b["prd"]["sha256"]
-        with patch.object(service, "checked", return_value=digest(brief)) as verify:
-            runner.initialize(s.state, self.b)
-            verify.assert_called_once_with(self.b["gate"], "--interview", str(path))
-            supervisor.write(path, dict(brief, open=["availability"]))
-            with self.assertRaises(ValueError):
-                runner._verification(s.state, self.b)
+        archive = s.root / "channel"
+        archive.mkdir(mode=0o700)
+        self.b["gate"] = dict(interviews=str(archive))
+        self.b["handover"] = self.b["prd"]
+        source = archive / (digest([self.c["repository"], "ABC", "owner", ["1"]]) + ".json")
+        record = dict(brief, resolved=True, revoked=False, brief=digest(brief))
+        supervisor.write(source, record)
+        runner.initialize(s.state, self.b)
+        runner._verification(s.state, self.b)
+        supervisor.write(source, dict(record, revoked=True))
+        with self.assertRaises(ValueError):
+            runner._verification(s.state, self.b)
+        supervisor.write(source, record)
+        supervisor.write(path, dict(brief, open=["availability"]))
+        with self.assertRaises(ValueError):
+            runner._verification(s.state, self.b)
 
     def test_supervisor_review_test_epic_then_repeat_scan(self):
         s = self.s
@@ -183,3 +207,46 @@ class EpicTests(unittest.TestCase):
         work = [j["action"] for j, r in runner._rows(s.folder, "ABC") if j["action"] in runner.delivery._WORK]
         self.assertEqual(work, ["assess", "repair", "review", "test"])
         self.assertFalse(any("State · acceptance" in str(post) for post in s.jira.posts))
+
+    def test_real_board_preserves_tester_and_reconciles_lost_response(self):
+        self.c["owners"]["tester"] = "3"
+        self.s.jira.fields["customfield_18"] = {"id": "3"}
+        tracker = runner.DeliveryJira(self.c)
+        board = Board(tracker, self.s.root / "journal", lambda: True)
+        shadow = Board(tracker, self.s.root / "journal", lambda: False, preview=True)
+        done = dict(id="25", name="Technical completion", statusCategory={"key": "done"})
+
+        def read(path, **kwargs):
+            if path == "issue/ABC-1/transitions":
+                return {"transitions": [{"id": "40", "to": done}]}
+            self.assertEqual(path, "issue/ABC-1")
+            return {"key": "ABC-1", "id": "101", "fields": deepcopy(self.s.jira.fields)}
+
+        def finish(adapter):
+            role = adapter.technical_owner(self.s.jira.fields)
+            adapter.move("ABC-1", "101", target="25", role=role, allowed={"20", "25"}, parent="ABC-2")
+
+        with patch.object(tracker.reader, "_api", read), patch("ai_squad.v2.epic_jira.HTTPSConnection") as http:
+            finish(shadow)
+            self.assertEqual(shadow.operations, [["101", "transition", "20", "25"]])
+            http.assert_not_called()
+            http.return_value.getresponse.side_effect = TimeoutError()
+            with self.assertRaises(TimeoutError):
+                finish(board)
+            with self.assertRaises(FileExistsError):
+                finish(board)
+            self.s.jira.fields["status"] = done
+            finish(board)
+            self.assertEqual(http.return_value.request.call_count, 1)
+            self.assertEqual(http.return_value.request.call_args.args[0], "POST")
+            self.assertEqual(board.technical_owner(self.s.jira.fields), "tester")
+
+    def test_legacy_rejection_blocks_child_before_any_new_work(self):
+        import test_delivery
+        ticket = test_delivery.DeliveryTests()
+        self.addCleanup(ticket.doCleanups)
+        ticket.setUp()
+        ticket.tracker.items["issue"]["replies"] = [{"decision": "reject"}]
+        ticket.checks.epic_children = {"issue": "demo-9"}
+        self.assertEqual(ticket.scan()["outcomes"]["issue"]["state"], "held")
+        self.assertFalse(ticket.worker.calls)

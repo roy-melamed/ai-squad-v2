@@ -413,6 +413,13 @@ convert an archived decision into a new interview.
   a tool that simply hashes its input. The adapter and source records are
   outside worker control. Use the same reference for an interview covering
   handover planning. Runtime grants are still independently verified.
+  Alternatively set `gate.interviews` to the channel adapter's private,
+  read-only export directory. Use the canonical digest of the ordered array
+  of repository, project, owner and list of native source IDs as the JSON
+  filename stem. Each verified export includes project, repository, owner,
+  exact rounds, resolved and revoked flags, and the digest of the interpreted
+  brief in `brief`. Only the trusted channel adapter may create these records.
+  The scheduler checks revocation on each verification.
 * Create one dedicated Jira epic per outcome and set each task's parent.
   Discover and verify the technical completion status in the Done category.
   Explicitly exclude all human or release statuses from automation through

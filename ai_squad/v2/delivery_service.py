@@ -562,6 +562,20 @@ def propose(state, binding, observed_at):
         items[key]["decision"]["epic"] = epic
         items[key]["decision"]["plan"] = digest(binding["epics"][epic])
         items[key]["decision"]["result"] = digest(preview.report["outcomes"][key]["last_result"])
+    if tracker.epics:
+        from .epic_jira import Board
+        pending = {j["outcome"] for j, r in rows if j["action"] in delivery._ACTIONS
+                   and not delivery._terminal(r)}
+        for epic, plan in tracker.epics.items():
+            board = Board(tracker, folder / "epic-journal", lambda: False, preview=True)
+            initial = board.fields(epic, plan["id"])
+            result = "pending"
+            if pending.isdisjoint(plan["children"]):
+                result = epics.reconcile(board, binding, epic, preview.report["outcomes"], lambda *_: True)
+            require(initial == board.fields(epic, plan["id"]), "epic changed during comparison")
+            for key in plan["children"]:
+                items[key]["decision"]["rollup"] = dict(source=digest(initial), result=result,
+                                                        operations=board.operations)
     require((blocked, bridges) == _verification(state, binding), "intake evidence changed during comparison")
     require(rows == (_rows(folder, state.name) if os.path.lexists(folder) else []),
             "delivery journal changed during comparison")
@@ -911,9 +925,10 @@ def _scan(registry, document, project, slots):
                     views = report["outcomes"]
                     ready = {k: views[k] for k in plan["children"]
                              if views.get(k, {}).get("state") == "verified"}
-                    if ready and pending.isdisjoint(plan["children"]):
+                    if plan["children"].keys() <= views.keys() and pending.isdisjoint(plan["children"]):
                         def allowed():
-                            return all(current(k, v) for k, v in ready.items()) and fence() == grant
+                            return (all(current(k, v) for k, v in ready.items())
+                                    and not (set(plan["children"]) & intake_holds()) and fence() == grant)
                         board = Board(tracker, folder / "epic-journal", allowed)
                         checks.diagnostics[epic] = epics.reconcile(board, binding, epic, views, current)
                 except (ValueError, KeyError, OSError, TypeError) as exc:

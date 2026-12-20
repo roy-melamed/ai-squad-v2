@@ -94,10 +94,21 @@ def reconcile(board, binding, epic, views, current):
     require(board.members(epic) == {k: jira["routes"][k]["id"] for k in children},
             "epic children changed")
     verified = {k: views[k] for k in children if views.get(k, {}).get("state") == "verified"}
+    latest = board.latest(epic)
+    expected = {k: [v["candidate"], v["last_result"]] for k, v in verified.items()}
+    if status == review:
+        known = latest or plan.get("imported")
+        require(known and known["description"] == digest(fields["description"]), "unknown review")
+        if known["proofs"] != expected:
+            # Withdraw only our own still-open request. Never edit human terminal states.
+            board.version = digest(["withdraw", known["token"]])
+            board.move(epic, eid, target=progress, role=agent, allowed={review})
+            return "withdrawn"
+    board.version = digest([epic, eid, expected])
     if status == terminal:
-        require(len(verified) == len(children), "stale epic review")
+        require(len(verified) == len(children), "stale internal completion")
         board.confirm_owner(fields, agent if internal else jira["roles"][jira["human"]])
-    imported = plan.get("prior_review") if status == review else None
+    imported = plan.get("imported") if status == review and not latest else None
     lines, proofs = [], {}
     for key, view in sorted(verified.items()):
         require(current(key, view), "child proof changed")
@@ -105,11 +116,11 @@ def reconcile(board, binding, epic, views, current):
         child = board.fields(key, identity)
         require(child["parent"]["key"] == epic, "changed epic membership")
         if status == progress:
-            board.move(key, identity, target=plan["complete"], role=agent,
+            board.move(key, identity, target=plan["complete"], role=board.technical_owner(child),
                        allowed={*jira["active"], plan["complete"]} - set(jira["human_only"]), parent=epic)
         else:
             require(child["status"]["id"] == plan["complete"], "child reopened")
-            board.confirm_owner(child, agent)
+            board.technical_owner(child)
         proofs[key] = [view["candidate"], view["last_result"]]
         kind = children[key]
         if kind != "internal":
@@ -126,12 +137,13 @@ def reconcile(board, binding, epic, views, current):
     token = digest([epic, eid, proofs, lines])
     if imported:
         # Read back a bound pre-existing review. Never treat it as acceptance.
-        require(imported == digest([token, fields["description"]]), "prior review changed")
+        require(imported["token"] == token, "prior review changed")
         return "review"
+    description = None
     if lines:
-        board.evidence(epic, eid, lines, previous=plan.get("previous_description"),
-                       existing=status == terminal)
-    board.record(epic, token, proofs, status == terminal)
+        previous = latest["description"] if latest else plan.get("previous_description")
+        description = board.evidence(epic, eid, lines, previous=previous, existing=status == terminal)
+    board.record(epic, token, proofs, status == terminal, description)
     if status == progress:
         board.move(epic, eid, target=review if lines else plan["complete"],
                    role=jira["roles"][jira["human"]] if lines else agent, allowed={progress})

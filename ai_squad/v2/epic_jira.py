@@ -9,25 +9,33 @@ import secrets
 
 from .delivery_jira import _body
 from .dispatch import digest
-from .service import require
+from .service import private, require
 
 
 class Board:
     """Call under the exclusive project writer lock. Never replay an uncertain write."""
 
-    def __init__(self, tracker, directory, fence):
+    def __init__(self, tracker, directory, fence, *, preview=False):
         tracker.reader._verify()
-        tracker._permissions()
-        require(tracker.writer is not None, "dedicated writer required")
+        self.preview, self.operations, self.version = preview, [], None
+        if not preview:
+            tracker._permissions()
+            require(tracker.writer is not None, "dedicated writer required")
         self.c, self.read, self.write = tracker.config, tracker.reader, tracker.writer
         self.directory, self.fence = Path(directory), fence
-        self.directory.mkdir(mode=0o700, exist_ok=True)
+        self.writes = 0
+        if preview and not self.directory.exists():
+            return
+        if not preview:
+            self.directory.mkdir(mode=0o700, exist_ok=True)
         require(self.directory.resolve() == self.directory and self.directory.stat().st_uid == os.getuid()
                 and not self.directory.stat().st_mode & 0o077, "private epic journal required")
-        self.writes = 0
 
     def send(self, operation, method, path, data, filename=None):
-        token = digest([self.c["site"], self.c["project_id"], operation])
+        if self.preview:
+            self.operations.append(operation)
+            return
+        token = digest([self.c["site"], self.c["project_id"], self.version, operation])
         headers = {"Authorization": self.write.auth, "Content-Type": "application/json"}
         if filename:
             boundary = secrets.token_hex(24)
@@ -117,8 +125,15 @@ class Board:
         if not saved():
             require(not existing, "missing reviewed screenshot")
             self.send([identity, "image", checksum], "POST", f"issue/{key}/attachments", image, name)
-            require(saved(), "attachment pending")
+            require(self.preview or saved(), "attachment pending")
         return name
+
+    def technical_owner(self, fields):
+        role = self.read._owner(fields)
+        require(role in self.c["owners"] and role != self.c["roles"][self.c["human"]],
+                "technical owner required")
+        self.confirm_owner(fields, role)
+        return role
 
     def move(self, key, identity, *, target, role, allowed, parent=None):
         c = self.c
@@ -138,15 +153,14 @@ class Board:
         if fields["assignee"]["accountId"] != account:
             change["assignee"] = {"accountId": account}
         if parent:
-            require(not fields.get("parent") or fields["parent"]["key"] == parent, "unexpected epic")
-            if not fields.get("parent"):
-                change["parent"] = {"key": parent}
+            require(fields["parent"]["key"] == parent and self.technical_owner(fields) == role,
+                    "unexpected epic or child owner")
         if change or update:
             self.send([identity, "edit", target, role, parent], "PUT", "issue/" + key,
                       {"fields": change, "update": update})
             fields = self.fields(key, identity)
-        require(self.read._owner(fields) == role and fields["assignee"]["accountId"] == account
-                and (not parent or fields["parent"]["key"] == parent), "edit not confirmed")
+        if not self.preview:
+            self.confirm_owner(fields, role)
         if status != target:
             require(fields["status"]["id"] == status, "status changed during edit")
             path = f"issue/{key}/transitions"
@@ -158,30 +172,53 @@ class Board:
             self.send([identity, "transition", status, target], "POST", path,
                       {"transition": {"id": options[0]["id"]}})
             fields = self.fields(key, identity)
+        if self.preview:
+            return
         require(fields["status"]["id"] == target and self.read._owner(fields) == role
                 and fields["assignee"]["accountId"] == account and fields["assignee"]["active"]
                 and (not parent or fields["parent"]["key"] == parent), "move not confirmed")
 
-    def record(self, key, token, proofs, terminal):
-        # A later candidate cannot inherit a previous request for human acceptance.
-        receipt = self.directory / (digest([self.c["project_id"], key]) + ".proof")
-        if not receipt.exists():
-            require(not terminal, "unbound prior review")
-            with receipt.open("x") as stream:
+    def latest(self, key):
+        path = self.directory / (digest([self.c["project_id"], key]) + ".active")
+        if path.exists():
+            token = private(path)
+            require(re.fullmatch("[0-9a-f]{64}", token), "invalid review receipt")
+            receipt = private(self.directory / (token + ".proof"))
+            require(receipt["key"] == key and receipt["token"] == token, "foreign review")
+            return receipt
+        return None
+
+    def record(self, key, token, proofs, terminal, description):
+        record = dict(key=key, token=token, proofs=proofs, description=description)
+        if terminal:
+            require(self.latest(key) == record, "unbound prior review")
+            return
+        if self.preview:
+            return
+        path = self.directory / (token + ".proof")
+        if not path.exists():
+            with path.open("x") as stream:
                 os.fchmod(stream.fileno(), 0o600)
-                json.dump([token, proofs], stream)
+                json.dump(record, stream)
                 stream.flush()
                 os.fsync(stream.fileno())
-        from .service import private
-        require(private(receipt) == [token, proofs], "epic candidate changed")
+        require(private(path) == record, "changed epic receipt")
+        tmp = self.directory / secrets.token_hex(16)
+        with tmp.open("x") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            json.dump(token, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, self.directory / (digest([self.c["project_id"], key]) + ".active"))
 
     def evidence(self, key, identity, lines, *, previous=None, existing=False):
         body = _body("\n".join(lines))
         current = self.fields(key, identity)["description"]
-        if current == body:
-            return
-        require(not existing, "changed evidence in review")
-        require(not current or digest(current) == previous, "preserve existing epic description")
-        self.send([identity, "evidence", digest(body)], "PUT", "issue/" + key,
-                  {"fields": {"description": body}})
-        require(self.fields(key, identity)["description"] == body, "unconfirmed epic evidence")
+        if current != body:
+            require(not existing, "changed evidence in review")
+            require(not current or digest(current) == previous, "preserve existing epic description")
+            self.send([identity, "evidence", digest(body)], "PUT", "issue/" + key,
+                      {"fields": {"description": body}})
+            require(self.preview or self.fields(key, identity)["description"] == body,
+                    "unconfirmed epic evidence")
+        return digest(body)
