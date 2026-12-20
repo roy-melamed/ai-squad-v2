@@ -188,6 +188,16 @@ main({str(config)!r}, {digest(config)!r})
             self.assertEqual(receipt["status"], "pass")
             if reply is not None:
                 self.assertEqual(reply, receipt)
+        else:
+            # A malformed reply kills the adapter. Wait for the supervisor's
+            # final SQLite commit before removing the fixture's directory.
+            deadline = time.monotonic() + 15
+            while True:
+                _, live = self.worker._read(job)
+                if not live:
+                    break
+                self.assertLess(time.monotonic(), deadline, "supervisor did not release the lease")
+                time.sleep(0.02)
         return result
 
     def test_codex_profile_executes_only_the_scripted_cli(self):
