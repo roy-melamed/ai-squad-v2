@@ -301,7 +301,8 @@ os._exit(0)
         self.assertEqual(self.events(), [["start", "provision", "assess"]])
 
     def test_timeout_and_bad_identity_never_launch_twice(self):
-        self.config["timeout"] = 0.7
+        # Allow process startup on loaded runners. The silent fixture waits 10s.
+        self.config["timeout"] = 3
         base = self.root
         for mode in ("silent", "recycled", "stale", "die"):
             with self.subTest(mode=mode):

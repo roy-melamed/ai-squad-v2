@@ -3,8 +3,10 @@
 The opt-in supervisor replaces the assessment process under the existing private
 root. Installing this code grants no live access. Complete the [handover](HANDOVER.md)
 comparison, independent review, testing, headroom and rollback checks first.
-Each project requires a separate new owner decision binding the tested revision,
-expanded capabilities and evidence. Preserve the old journals and inhibited launch
+Each project needs a separate grant for the tested revision and evidence.
+An explicitly enrolled project can use [reviewed maintenance](maintenance.md)
+to derive that grant within its existing permissions. Otherwise obtain a
+new owner decision. Preserve the old journals and inhibited launch
 configuration. Never run these commands against a live registry as a rehearsal.
 
 ## Private registry and state

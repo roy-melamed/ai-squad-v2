@@ -83,8 +83,8 @@ credential isolation and verified native accounts.
 
 Follow the [handover procedure](HANDOVER.md) before live use. Match live inputs
 read-only, preserve earlier receipts, decisions and holds, verify operational
-limits, and independently review and test the frozen delivery release. Obtain
-explicit activation authority for each named project and exact tested revision.
+limits, and independently review and test the frozen delivery release. Each project needs activation authority. An owner can opt into
+[reviewed maintenance](maintenance.md) once to automate routine switches.
 Human acceptance binds the tested epic revision set. Inhibit the old writer before
 starting its replacement. On rollback, fence the new writer and reconcile
 outstanding effects before restoring the previous one.
