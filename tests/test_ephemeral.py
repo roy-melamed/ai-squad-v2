@@ -182,6 +182,27 @@ os._exit(0)
         self.assertFalse(self.worker.closed_ack(job, dict(ack, native_id="changed")))
         self.assertEqual(self.worker.readback(job), ack)
 
+    def test_ack_requires_positive_exit_evidence(self):
+        import sqlite3
+        from unittest.mock import patch
+        from ai_squad.v2 import ephemeral
+        self.start("closed")
+        binding = self.worker.provision(self.job(phase="repair"))["binding"]
+        job = self.job("repair", binding, "repair")
+        ack = self.worker.send(job, job["packet"])
+        for _ in range(100):
+            if self.worker.closed_ack(job, ack):
+                break
+            time.sleep(0.02)
+        self.assertTrue(self.worker.closed_ack(job, ack))
+        with patch.object(ephemeral, "_identity", side_effect=PermissionError):
+            self.assertFalse(self.worker.closed_ack(job, ack))
+        with sqlite3.connect(self.worker.path) as db:
+            for identity in ("bad-identity", '[0,"0"]', '[1, "5"]', ephemeral._identity(os.getpid())):
+                db.execute("UPDATE leases SET identity=?", (identity,))
+                db.commit()
+                self.assertFalse(self.worker.closed_ack(job, ack))
+
     def test_unused_expired_lease_has_exact_cancellation_receipt(self):
         self.config.update(timeout=1, lease_seconds=1.5)
         self.start()
