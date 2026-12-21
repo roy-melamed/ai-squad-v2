@@ -465,7 +465,13 @@ JSON array containing the original repair job and its observed receipt. Only use
 after an independent investigation confirms a local defect, no publication or
 other side effects, and no policy refusal. Preserve that investigation and the
 replacement package in the operator evidence. Compare the change and get a
-fresh activation decision before enabling it. Set the repair ceiling to two.
+fresh activation decision before enabling it. A ceiling of two allows only the replacement. Set the ceiling to three in
+a separately verified binding to leave room for one further correction after
+a failed review or check. The exclusion still applies only to the original
+unpublished attempt. The dispatcher keeps the failed review and publication,
+restarts from the authorized base and requires fresh review and checks.
+A second rejection exhausts the allowance. Uncertain publication, refusals
+and changes to the original receipt remain blocking.
 
 The first attempt must have passed and retired, or stalled with a matching
 acknowledgment and a closed native mailbox. A timeout is insufficient. The

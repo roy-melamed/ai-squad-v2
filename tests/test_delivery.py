@@ -438,6 +438,38 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn("fixed-1", repairs[1]["packet"]["exclude_revisions"])
         self.assertEqual([j["revision"] for j in self.worker.calls if j["action"] == "review"], ["fixed-2"])
 
+    def test_review_rejection_after_local_rework_can_be_corrected_once(self):
+        original = self.prepare_local()
+        self.worker.review_fails = True
+        self.until("investigation")
+        previous = self.ledger.rows()
+        self.assertIn(original, previous)
+        self.assertFalse(any(j["action"] == "test" for j in self.worker.calls))
+        self.config["max_repairs"] = 3
+        self.worker.review_fails = False
+        self.ledger = DeliveryLedger(self.root, "demo", existing=True)
+        self.until("acceptance")
+        self.scan()
+        self.assertEqual(self.ledger.rows()[:len(previous)], previous)
+        self.assertEqual([j["packet"]["attempt"] for j in self.worker.calls if j["action"] == "repair"],
+                         [1, 2, 3])
+        self.assertEqual([j["revision"] for j in self.worker.calls if j["action"] == "review"],
+                         ["fixed-2", "fixed-3"])
+        self.assertEqual([j["revision"] for j in self.worker.calls if j["action"] == "test"],
+                         ["frozen-fixed-3"])
+
+    def test_local_rework_stays_bounded(self):
+        self.prepare_local()
+        self.config["max_repairs"] = 3
+        self.worker.review_fails = True
+        self.until("investigation", 32)
+        self.scan()
+        self.config["max_repairs"] = 4
+        self.assertEqual(self.scan()["outcomes"]["issue"]["next_action"], "reconcile local rework")
+        self.assertEqual([j["packet"]["attempt"] for j in self.worker.calls if j["action"] == "repair"],
+                         [1, 2, 3])
+        self.assertFalse(any(j["action"] == "test" for j in self.worker.calls))
+
     def test_ack_requires_closed_mailbox_and_new_session(self):
         original = self.prepare_local(True)
         self.assertEqual(self.scan()["outcomes"]["issue"]["state"], "held")
