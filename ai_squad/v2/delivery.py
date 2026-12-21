@@ -159,6 +159,39 @@ def _denied(job, receipt):
                                    "evidence": "supervisor/withheld-before-dispatch/" + job["id"]}))
 
 
+def verified_rework(config, key, rows, closed_ack):
+    """Exclude a pinned local attempt. No invented terminal or retirement receipt."""
+    pin = config.get("local_rework", {}).get(key)
+    recorded = {ref for j, _ in rows if j["action"] in ("provision", "repair")
+                for ref in j["packet"].get("references", []) if ref.startswith("local-rework/")}
+    if recorded and (not pin or recorded != {"local-rework/" + pin}):
+        raise ValueError("local rework authority changed")
+    if not pin:
+        return None
+    first = [(j, r) for j, r in rows if j["action"] == "repair" and j["packet"]["attempt"] == 1]
+    if len(first) != 1:
+        raise ValueError("no unique first repair")
+    job, receipt = first[0]
+    if (not job or not receipt or config["max_repairs"] not in (2, 3)
+            or _key(job, receipt) != pin
+            or any(j["action"] in ("publish", "stage", "attest", "review", "test")
+                   and (j["revision"] == receipt.get("candidate")
+                        or j["packet"].get("attempt") == 1
+                        or j["packet"].get("repair", {}).get("id") == job["id"])
+                   for j, _ in rows)):
+        raise ValueError("unverified local rework")
+    retirement = [r for j, r in rows if j["action"] == "retire"
+                  and j["packet"]["work"] == job["id"]]
+    if receipt["status"] == "pass" and len(retirement) == 1 and (retirement[0] or {}).get("status") == "pass":
+        return job["id"]
+    if (receipt["status"] == "received" and not retirement
+            and any(j["action"] == "investigation" and j["packet"]["work"] == job["id"]
+                    and j["packet"]["reason"] == "acknowledged worker stalled" for j, _ in rows)
+            and closed_ack(job, receipt) is True):
+        return job["id"]
+    raise ValueError("local repair not closed")
+
+
 class BeforeDispatchDenied(Exception):
     """The trusted supervisor denied a reservation before invoking any worker."""
 
@@ -292,37 +325,8 @@ class _Cycle:
             self._hold({"id": job["outcome"]}, job["action"] + " receipt unresolved")
 
     def _rework(self, key):
-        """Exclude a pinned local attempt. No invented terminal or retirement receipt."""
-        pin = self.config.get("local_rework", {}).get(key)
-        rows = self._records({"id": key})
-        recorded = {ref for j, _ in rows if j["action"] in ("provision", "repair")
-                    for ref in j["packet"].get("references", []) if ref.startswith("local-rework/")}
-        if recorded and (not pin or recorded != {"local-rework/" + pin}):
-            raise ValueError("local rework authority changed")
-        if not pin:
-            return None
-        first = [(j, r) for j, r in rows if j["action"] == "repair" and j["packet"]["attempt"] == 1]
-        if len(first) != 1:
-            raise ValueError("no unique first repair")
-        job, receipt = first[0]
-        if (not job or not receipt or self.config["max_repairs"] not in (2, 3)
-                or _key(job, receipt) != pin
-                or any(j["action"] in ("publish", "stage", "attest", "review", "test")
-                       and (j["revision"] == receipt.get("candidate")
-                            or j["packet"].get("attempt") == 1
-                            or j["packet"].get("repair", {}).get("id") == job["id"])
-                       for j, _ in rows)):
-            raise ValueError("unverified local rework")
-        retirement = [r for j, r in rows if j["action"] == "retire"
-                      and j["packet"]["work"] == job["id"]]
-        if receipt["status"] == "pass" and len(retirement) == 1 and (retirement[0] or {}).get("status") == "pass":
-            return job["id"]
-        if (receipt["status"] == "received" and not retirement
-                and any(j["action"] == "investigation" and j["packet"]["work"] == job["id"]
-                        and j["packet"]["reason"] == "acknowledged worker stalled" for j, _ in rows)
-                and getattr(self.worker, "closed_ack", lambda *_: False)(job, receipt) is True):
-            return job["id"]
-        raise ValueError("local repair not closed")
+        return verified_rework(self.config, key, self._records({"id": key}),
+                               getattr(self.worker, "closed_ack", lambda *_: False))
 
     def _closed_review(self, job, receipt):
         packet = job["packet"]

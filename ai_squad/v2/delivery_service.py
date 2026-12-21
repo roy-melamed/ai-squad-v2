@@ -306,10 +306,15 @@ def _verification(state, binding):
     require(digest(previous) == binding["predecessor"] and prior == binding.get("history")
             and (holds | unresolved) <= set(jira["holds"]) | plans.keys(),
             "previous delivery or hold changed")
+    def archived_ack(generation, job, receipt):
+        mailbox = SimpleNamespace(path=state / ("delivery-" + generation) / "leases.sqlite3")
+        _private(mailbox.path, stat.S_ISREG)
+        return EphemeralWorker.closed_ack(mailbox, job, receipt)
+
     bridges = {}
     for key, pin in plans.items():
         try:
-            generation, bridge = successor.verify(key, pin, binding, archives)
+            generation, bridge = successor.verify(key, pin, binding, archives, archived_ack)
             aliases = {name for name, ident in binding.get("predecessor_issues", {}).items()
                        if ident == bridge["issue"]}
             other = unresolved | {item for old_generation, (_, _, keys) in archives.items()

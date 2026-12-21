@@ -4,12 +4,13 @@ from hashlib import sha256
 import os
 from pathlib import Path
 
+from .delivery import verified_rework
 from .dispatch import digest
 from .intake import _bytes, _hex, _material, _pinned
 from .service import _decode, require
 
 
-def verify(key, ref, binding, archives):
+def verify(key, ref, binding, archives, archived_ack=None):
     plan = _decode(_pinned(ref, private=True))
     engine, route = binding["engine"], binding["jira"]["routes"][key]
     fields = {"project", "repository", "generation", "approval", "key", "issue", "prior_generation",
@@ -67,7 +68,8 @@ def verify(key, ref, binding, archives):
                 and all(name in previous and name in binding for name in ("publication", "review_app", "stage"))
                 and plan["material"]["kind"] == "revision", "changed correction scope")
         requirements = previous["acceptance"]["requirements"][key]
-        markers = _frozen_gap(plan, rows, requirements, old_engine["coordinator"])
+        markers = _frozen_gap(plan, rows, requirements, old_engine["coordinator"],
+                              old_engine=old_engine, archived_ack=archived_ack)
         test, = [(j, r) for j, r in rows if j["action"] == "test"]
         scope = digest([engine["approval"], requirements, *test])
         directory = Path(previous["acceptance"]["directory"])
@@ -147,13 +149,39 @@ def _mapping(jira):
     return {k: jira[k] for k in ("roles", "states", "active_by_phase", "queued_by_phase") if k in jira}
 
 
-def _frozen_gap(plan, rows, requirements, coordinator):
+def _closed_repair(plan, rows, engine, archived_ack):
+    """Recognize exactly one previously superseded local repair. Never infer closure from age."""
+    received = [i for i, (_, r) in enumerate(rows) if r and r["status"] == "received"]
+    if not received:
+        return None
+    require(len(received) == 1 and engine and archived_ack, "unresolved acknowledgment")
+    index, = received
+    job, receipt = rows[index]
+    key = plan["key"]
+    pin = engine.get("local_rework", {}).get(key)
+    require(pin and job["action"] == "repair" and job["packet"]["attempt"] == 1
+            and job["revision"] == job["packet"]["input_revision"]
+            and "candidate" not in receipt, "unexpected acknowledgment")
+    require(verified_rework(engine, key, rows, lambda j, r: archived_ack(plan["prior_generation"], j, r))
+            == job["id"], "unverified repair retirement")
+    repairs = [(i, j) for i, (j, _) in enumerate(rows) if j["action"] == "repair"]
+    require(len(repairs) >= 2 and repairs[0][0] == index
+            and repairs[1][1]["packet"]["attempt"] == 2
+            and "local-rework/" + pin in repairs[1][1]["packet"]["references"]
+            and any(j["action"] == "investigation" and j["packet"]["work"] == job["id"]
+                    and j["packet"]["reason"] == "acknowledged worker stalled"
+                    for j, _ in rows[index + 1:repairs[1][0]]), "unverified replacement")
+    return index
+
+
+def _frozen_gap(plan, rows, requirements, coordinator, *, old_engine=None, archived_ack=None):
     """A single correction starts at the verified merge, never at a failed or uncertain publication."""
     frozen = plan["revision"]
     failure = _decode(_pinned(plan["failed_check"], private=True))
     require(failure["revision"] == frozen and failure["issue"] == plan["issue"]
             and failure["status"] == "fail" and failure["check"] in requirements
             and _pinned(failure["observation"], private=True).strip(), "missing failure observation")
+    closed = _closed_repair(plan, rows, old_engine, archived_ack)
     actions = {}
     workers, retired, provisions = {}, {}, {}
     markers = []
@@ -168,7 +196,8 @@ def _frozen_gap(plan, rows, requirements, coordinator):
             require(result is None, "unexpected local receipt")
             continue
         require(result and all(result[k] == v for k, v in job.items())
-                and result["status"] in (("pass", "fail") if op in ("assess", "review") else ("pass",))
+                and result["status"] in (("received",) if i == closed else (
+                    ("pass", "fail") if op in ("assess", "review") else ("pass",)))
                 and result["native_id"] and result["evidence"], "unsettled operation")
         if op == "project":
             intent = packet["intent"]
@@ -192,7 +221,12 @@ def _frozen_gap(plan, rows, requirements, coordinator):
             binding = packet["binding"]
             require(job["id"] not in workers and provisions.pop(binding["lease"]) == binding
                     and all(result[k] == binding[k] for k in ("lease", "session")), "unmatched work")
-            workers[job["id"]] = binding
+            if i != closed:
+                workers[job["id"]] = binding
+            else:
+                require(sum(j["id"] == job["id"] for j, _ in rows) == 1
+                        and sum(j["action"] == "provision" and r["binding"]["lease"] == binding["lease"]
+                                for j, r in rows) == 1, "ambiguous closed repair")
         else:
             require(op in ("publish", "attest", "stage"), "unexpected history")
     require(not provisions and workers.keys() == retired.keys(), "unretired operation")
