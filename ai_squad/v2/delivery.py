@@ -302,7 +302,7 @@ class _Cycle:
         if len(first) != 1:
             raise ValueError("no unique first repair")
         job, receipt = first[0]
-        if (not job or not receipt or self.config["max_repairs"] != 2
+        if (not job or not receipt or self.config["max_repairs"] not in (2, 3)
                 or _key(job, receipt) != pin
                 or any(j["action"] in ("publish", "stage", "attest", "review", "test")
                        and (j["revision"] == receipt.get("candidate")
