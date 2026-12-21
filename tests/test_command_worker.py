@@ -92,6 +92,7 @@ class CommandWorker(unittest.TestCase):
         tip = self.git("rev-parse", "HEAD")
         seed = self.root / "seed"
         self.git("clone", "-q", "--depth=1", self.checkout.as_uri(), str(seed))
+        seed.chmod(0o700)
         self.git("-C", str(seed), "remote", "set-url", "origin", "https://github.com/example/repo.git")
         cfg = dict(repository="example/repo", checkouts=str(self.root), offline_source=str(seed))
         for name in ("first", "second"):
