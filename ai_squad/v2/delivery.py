@@ -80,7 +80,7 @@ def _config(config, ledger):
     fields = ("project", "repository", "approval", "generation", "human", "coordinator")
     limits = ("max_repairs", "capacity", "next_check_seconds", "investigation_seconds")
     diagnostics = config.get("diagnostics", [])
-    for field in ("review_supplements", "frozen_retests", "local_rework", "review_corrections"):
+    for field in ("review_supplements", "frozen_retests", "local_rework", "review_corrections", "review_setups"):
         pins = config.get(field, {})
         if (not isinstance(pins, dict) or any(
                 not _text(key) or not isinstance(pin, str) or len(pin) != 64
@@ -173,6 +173,7 @@ class _Cycle:
         self.now = now
         self.report = report
         self.excluded_repairs = set()
+        self.closed_setups = set()
         self.jobs = {job["id"]: (job, receipt) for job, receipt in ledger.rows()}
         foreign = [job for job, _ in self.jobs.values()
                    if job["action"] not in (*_ACTIONS, *_LOCAL)
@@ -323,6 +324,31 @@ class _Cycle:
             return job["id"]
         raise ValueError("local repair not closed")
 
+    def _closed_review(self, job, receipt):
+        packet = job["packet"]
+        pin = self.config.get("review_setups", {}).get(job["outcome"])
+        if not (pin and receipt is None and job["action"] == "provision"
+                and packet.get("phase") == "review" and not _guarded(job)
+                and packet["generation"] == self.config["generation"] and pin == _key(job)):
+            return False
+        # Only the original setup can be superseded. A second setup failure
+        # or a partial assignment must stay pending, even after a restart.
+        identity = [packet["input_revision"], "review", packet["attempt"]]
+        retired = []
+        for prior, result in self._records({"id": job["outcome"]}):
+            if prior["id"] == job["id"]:
+                break
+            if prior["action"] == "retire" and result and result["status"] == "pass":
+                retired.append(prior["packet"]["work"])
+            if (prior["action"] in ("provision", "review")
+                    and all(prior["packet"][k] == packet[k] for k in ("input_revision", "phase", "attempt"))):
+                return False
+        if retired:
+            identity.append(sorted(set(retired)))
+        expected = _key(self.config["project"], self.config["repository"], packet["generation"],
+                        job["outcome"], job["criterion"], "provision", identity)
+        return (job["id"] == expected and self.worker.closed_setup(deepcopy(job)) is True)
+
     def recover(self):
         for job, receipt in list(self.jobs.values()):
             if job["action"] in _LOCAL or _terminal(receipt):
@@ -337,6 +363,9 @@ class _Cycle:
             if job["action"] in ("stage", "publish", "attest"):
                 adapter = getattr(self.checks, job["action"], None)
             try:
+                if self._closed_review(job, receipt):
+                    self.closed_setups.add(job["id"])
+                    continue
                 if self._observe(job, adapter.readback(deepcopy(job))):
                     continue
             except Exception:
@@ -358,7 +387,7 @@ class _Cycle:
         unresolved = 0
         for job, receipt in self.jobs.values():
             action = job["action"]
-            if action == "provision" and not _terminal(receipt):
+            if action == "provision" and not _terminal(receipt) and job["id"] not in self.closed_setups:
                 unresolved += 1
             binding = job["packet"].get("binding") or (receipt or {}).get("binding")
             if binding and not _denied(job, receipt):
@@ -494,7 +523,7 @@ class _Cycle:
             packet = job["packet"]
             # A cancelled correction consumes its provision opportunity.
             # Oscillating check evidence must never mint a new reservation.
-            if job["id"] in cancelled and not _guarded(job):
+            if job["id"] in self.closed_setups or (job["id"] in cancelled and not _guarded(job)):
                 continue
             if (packet["input_revision"], packet["phase"], packet["attempt"]) == (
                 item["revision"], phase, attempt,
@@ -618,6 +647,11 @@ class _Cycle:
             if cancelled:
                 identity.append(sorted(cancelled))
             job = self._job(item, "provision", candidate, "provisioner", identity, **packet)
+            if job["id"] in self.closed_setups:
+                if self.jobs[job["id"]] != (job, None) or not self._closed_review(job, None):
+                    return "review setup changed"
+                job = self._job(item, "provision", candidate, "provisioner",
+                                [*identity, "replace", _key(job)], **packet)
             self._effect(job, self.worker.provision, preflight=preflight)
         else:
             job = self._job(item, phase, candidate, binding["worker"], identity, **packet,
@@ -1241,6 +1275,8 @@ def scan_once(config, ledger, tracker, worker, checks, clock):
                 return report
             cycle = _Cycle(config, ledger, tracker, worker, checks, now, report)
             cycle.run(outcomes)
+            if cycle.closed_setups:
+                report["closed_setups"] = sorted(cycle.closed_setups)
             if cycle.excluded_repairs:
                 report["excluded_repairs"] = sorted(cycle.excluded_repairs)
     except (OSError, ValueError, TypeError, KeyError):

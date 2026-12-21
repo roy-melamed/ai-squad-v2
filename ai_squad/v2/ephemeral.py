@@ -281,6 +281,23 @@ class EphemeralWorker:
             _require(row)
             return json.loads(row[0]) if row[0] else None, row[1]
 
+    def closed_setup(self, job):
+        """Only a supervised exit before any response or work can release setup."""
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            row = db.execute("""SELECT identity FROM requests JOIN leases ON requests.lease=leases.id
+                WHERE requests.id=? AND job=? AND step=0 AND claimed=1 AND live=0
+                AND ack IS NULL AND terminal IS NULL
+                AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.lease=leases.id AND r.step!=0)""",
+                (job["id"], _encode(job))).fetchone()
+        if not row or not row[0]:
+            return False
+        pid, start = json.loads(row[0])
+        _require(type(pid) is int and pid > 0 and isinstance(start, str) and start.isdigit())
+        try:
+            return _identity(pid) != row[0]
+        except FileNotFoundError:
+            return True
+
     def closed_ack(self, job, receipt):
         """An expired deadline alone can never release a received reservation."""
         with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:

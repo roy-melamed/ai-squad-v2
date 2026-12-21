@@ -87,6 +87,19 @@ class CommandWorker(unittest.TestCase):
         path.chmod(0o700)
         return path
 
+    def test_shallow_input_can_feed_two_detached_copies(self):
+        self.git("commit", "--allow-empty", "-qm", "tip")
+        tip = self.git("rev-parse", "HEAD")
+        seed = self.root / "seed"
+        self.git("clone", "-q", "--depth=1", self.checkout.as_uri(), str(seed))
+        seed.chmod(0o700)
+        self.git("-C", str(seed), "remote", "set-url", "origin", "https://github.com/example/repo.git")
+        cfg = dict(repository="example/repo", checkouts=str(self.root), offline_source=str(seed))
+        for name in ("first", "second"):
+            job = dict(id=name, revision=tip, packet={})
+            cfg["offline_source"] = str(_materialize(cfg, job, True))
+            self.git("-C", cfg["offline_source"], "fsck", "--connectivity-only", tip)
+
     def test_verified_stage_fetch_only_for_bound_frozen_commit(self):
         from ai_squad.v2 import command_worker as cli
         from ai_squad.v2.learning import fingerprint

@@ -147,6 +147,61 @@ class DeliveryTests(unittest.TestCase):
                 return report["outcomes"]["issue"]
         self.fail(report)
 
+    def _lose_setup(self):
+        from ai_squad.v2.delivery import _key
+        original = self.worker.provision
+        lost = []
+
+        def lose(job):
+            if job["packet"]["phase"] != "review":
+                return original(job)
+            lost.append(job)
+
+        self.worker.provision = lose
+        for _ in range(12):
+            self.scan()
+            if lost:
+                break
+        job, = lost
+        self.config["review_setups"] = {"issue": _key(job)}
+        self.worker.closed_setup = lambda query: query == job
+        return original, lost
+
+    def test_closed_review_setup_recovers_exactly_once(self):
+        original, lost = self._lose_setup()
+        self.worker.provision = original
+        self.ledger = DeliveryLedger(self.root, "demo", existing=True)
+        self.until("acceptance")
+        again = self.scan()
+        self.assertFalse(again["sent"])
+        self.assertEqual(again["closed_setups"], [lost[0]["id"]])
+        self.assertIn((lost[0], None), self.ledger.rows())
+        self.assertEqual([j["action"] for j in self.worker.calls if j["action"] == "review"], ["review"])
+
+    def test_no_third_setup_or_replay(self):
+        from ai_squad.v2.delivery import _key
+        _, lost = self._lose_setup()
+        self.worker.closed_setup = lambda query: True
+        for _ in range(6):
+            self.scan()
+        self.assertEqual(len(lost), 2)
+        self.assertNotEqual(lost[0]["id"], lost[1]["id"])
+        self.assertEqual(lost[0]["packet"], lost[1]["packet"])
+        self.config["review_setups"]["issue"] = _key(lost[1])
+        self.scan()
+        self.assertEqual(len(lost), 2)
+
+    def test_uncertain_or_changed_setup_stays_held(self):
+        _, lost = self._lose_setup()
+        self.worker.closed_setup = lambda query: False
+        self.scan()
+        self.worker.closed_setup = lambda query: True
+        self.config["review_setups"]["issue"] = "0" * 64
+        self.scan()
+        self.config.pop("review_setups")
+        self.scan()
+        self.assertEqual(len(lost), 1)
+
     def test_lost_provision_and_projection_recover_before_independent_review_and_test(self):
         self.worker.provision_loss = self.tracker.lose = True
         first = self.scan()

@@ -238,6 +238,8 @@ def _verification(state, binding):
             and engine["approval"] == binding["prd"]["sha256"]
             and engine["capacity"] == binding["worker"]["capacity"]
             and set(binding["holds"]) == set(jira["holds"]), "crossed delivery binding")
+    if engine.get("review_setups"):
+        require(set(engine["review_setups"]) <= jira["routes"].keys(), "unbound review setup")
     if engine.get("review_corrections"):
         pins = set(engine["review_corrections"])
         require(pins <= jira["routes"].keys() and not pins.intersection(engine.get("review_supplements", {})),
@@ -521,9 +523,10 @@ def _inventory(state, binding):
     return keys
 
 
-def _pending(jobs, excluded):
+def _pending(jobs, excluded, closed=()):
     # Only exact first attempts reconciled by this scan can be left out.
     return {job["outcome"] for job in jobs if job["action"] in delivery._ACTIONS
+            and not (job["action"] == "provision" and job["id"] in closed)
             and not (job["action"] == "repair" and job["id"] in excluded)}
 
 
@@ -577,11 +580,12 @@ def propose(state, binding, observed_at):
     with closing(sqlite3.connect(":memory:")) as db:
         db.execute("CREATE TABLE leases(principal, live)")
         preview = _Preview(binding, observed_at, rows, db)
-        if engine.get("local_rework"):
+        if engine.get("local_rework") or engine.get("review_setups"):
             # The comparison uses the incumbent mailbox read-only, before
             # profile rotation. Simulated leases cannot prove retirement.
             _private(folder / "leases.sqlite3", stat.S_ISREG)
             mailbox = SimpleNamespace(path=folder / "leases.sqlite3")
+            preview.closed_setup = lambda j: EphemeralWorker.closed_setup(mailbox, j)
             preview.closed_ack = lambda j, r: EphemeralWorker.closed_ack(mailbox, j, r)
         preview.run(outcomes)
     require(not preview.report["errors"], "unable to plan delivery")
@@ -600,7 +604,8 @@ def propose(state, binding, observed_at):
         items[key]["decision"]["result"] = digest(preview.report["outcomes"][key]["last_result"])
     if tracker.epics:
         from .epic_jira import Board
-        pending = _pending((j for j, r in rows if not delivery._terminal(r)), preview.excluded_repairs)
+        pending = _pending((j for j, r in rows if not delivery._terminal(r)), preview.excluded_repairs,
+                           preview.closed_setups)
         for epic, plan in tracker.epics.items():
             board = Board(tracker, folder / "epic-journal", lambda: False, preview=True)
             initial = board.fields(epic, plan["id"])
@@ -967,7 +972,7 @@ def _scan(registry, document, project, slots):
             recovery_errors += 1
         report = scan_once(engine, ledger, observed, worker, checks, time.time)
         if tracker.epics and hasattr(checks, "admitted"):
-            pending = _pending(ledger.pending(), report.get("excluded_repairs", ()))
+            pending = _pending(ledger.pending(), report.get("excluded_repairs", ()), report.get("closed_setups", ()))
             from .epic_jira import Board
 
             def current(key, view):

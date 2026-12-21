@@ -33,6 +33,8 @@ for line in sys.stdin:
         result.update(binding=binding)
         if mode == "recycled":
             binding.update(session="old")
+        if mode == "exit_setup":
+            sys.exit(1)
         if mode == "silent":
             time.sleep(10)
     else:
@@ -92,6 +94,24 @@ class Leases(unittest.TestCase):
 
     def events(self):
         return [p.read_text().splitlines() for p in self.root.glob("*/events")]
+
+    def test_setup_exit_must_have_no_work_or_receipt(self):
+        import sqlite3
+        self.start("exit_setup")
+        job = self.job()
+        self.assertIsNone(self.worker.provision(job))
+        self.restart()
+        self.assertTrue(self.worker.closed_setup(job))
+        self.assertFalse(self.worker.closed_setup(dict(job, revision="changed")))
+        with sqlite3.connect(self.worker.path) as db:
+            for field in ("ack", "terminal"):
+                db.execute(f"UPDATE requests SET {field}='some response'")
+                db.commit()
+                self.assertFalse(self.worker.closed_setup(job))
+                db.execute(f"UPDATE requests SET {field}=NULL")
+            db.execute("INSERT INTO requests(id, lease, step) SELECT 'work',lease,1 FROM requests")
+            db.commit()
+            self.assertFalse(self.worker.closed_setup(job))
 
     def test_restart_after_ack_does_not_restart_or_resend(self):
         self.config.update(timeout=6, lease_seconds=20)
