@@ -28,7 +28,8 @@ selected shadow mode covers. Collect independent evidence for anything outside
 that comparison, including native approvals, permissions, candidate and branch
 policy, worker isolation and representative headroom. Use a fresh grant for
 the tested package, private binding, project and generation. An assessment-era
-grant is scoped to the assessment service.
+grant is scoped to the assessment service. See [reviewed maintenance](maintenance.md)
+for project-specific standing authority after enrollment.
 
 ## Predecessor assessment service
 
