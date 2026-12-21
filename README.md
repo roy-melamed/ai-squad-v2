@@ -1,12 +1,25 @@
 # AI Squad V2
 
-[Start with Grill Me and review the result on one Jira epic](skills/squad-it/workflow.md). The squad works from your answers, keeps its technical specification internally and collects short, concrete examples on the epic. [Configure the supervisor](delivery-service.md#interviews-and-epics).
+AI Squad V2 turns a conversation into a set of verifiable tasks. One scheduler coordinates
+work across projects. It can verify an existing implementation, send a defect
+through review and testing, or stop one task while unrelated work continues.
+
+**[Read the workflow guide](docs/workflow.md)** · [Open the full-size diagram](docs/workflow.svg) · [Run four workflow tests](docs/workflow.md#try-it-locally)
+
+[![AI Squad V2 workflow. Enroll an epic, assess each task, change code only when necessary, verify the evidence and request one owner review.](docs/workflow.svg)](docs/workflow.md)
+
+The diagram shows the opt-in [delivery supervisor](delivery-service.md) with protected
+integration and Jira epics enabled. A chat request can prioritize an enrolled ticket.
+The scheduler checks permission and records each operation. Only the owner can accept
+the demonstrated result. [Planning and epic review](skills/squad-it/workflow.md) · [Supervisor setup](delivery-service.md#interviews-and-epics)
+
+## Try the isolated pilot
 
 What should an AI system do when the software already meets the specification? Try the last-seat experiment. Two customers request the last reservation at the same instant. One implementation grants it twice. The other needs no change.
 
-The **isolated pilot** runs separately from the [opt-in delivery supervisor](delivery-service.md). The scheduler, SQLite journals, concurrent booking requests and lost-response recovery run locally. The approvals, Jira service, model replies, integration checks and worker identities are fixtures. The examples require no credentials. The package uses the Python standard library and POSIX file locks. Use Python 3.10 or later on Linux or macOS.
+The **isolated pilot** runs separately from the [opt-in delivery supervisor](delivery-service.md). The scheduler, SQLite journals, concurrent booking requests and lost-response recovery run locally. The approvals, Jira service, model replies, integration checks and worker identities are fixtures. The examples require no credentials. The package uses the Python standard library and POSIX file locks. Use Python 3.10 or later on Linux for the full suite, which checks Linux socket credentials.
 
-## Compare the workflows
+### Compare the workflows
 
 From the repository root, run the following commands.
 
