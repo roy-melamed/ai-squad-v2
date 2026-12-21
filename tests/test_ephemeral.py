@@ -40,6 +40,9 @@ for line in sys.stdin:
         if action != "retire":
             if mode == "die":
                 sys.exit(0)
+            if mode == "closed":
+                print(json.dumps(dict(result, status="received")), flush=True)
+                sys.exit(1)
             if mode == "ack":
                 print(json.dumps(dict(result, status="received")), flush=True)
                 while not Path("continue").exists():
@@ -118,6 +121,7 @@ os._exit(0)
         job = self.job("assess", binding)
         self.assertEqual(ack, self.worker.send(job, job["packet"]))
         self.assertFalse(self.worker.stalled(job))
+        self.assertFalse(self.worker.closed_ack(job, ack))
         (self.root / binding["lease"] / "continue").touch()
         for _ in range(100):
             result = self.worker.readback(job)
@@ -142,6 +146,21 @@ os._exit(0)
         self.restart()
         self.assertEqual(receipt, self.worker.retire(retire))
         self.assertEqual(self.events(), [["start", "provision", "assess", "retire"]])
+
+    def test_disappeared_worker_requires_exact_ack_and_closed_lease(self):
+        self.start("closed")
+        binding = self.worker.provision(self.job(phase="repair"))["binding"]
+        job = self.job("repair", binding, "repair")
+        ack = self.worker.send(job, job["packet"])
+        self.assertEqual(ack["status"], "received")
+        for _ in range(100):
+            if self.worker.closed_ack(job, ack):
+                break
+            time.sleep(0.02)
+        self.restart()
+        self.assertTrue(self.worker.closed_ack(job, ack))
+        self.assertFalse(self.worker.closed_ack(job, dict(ack, native_id="changed")))
+        self.assertEqual(self.worker.readback(job), ack)
 
     def test_unused_expired_lease_has_exact_cancellation_receipt(self):
         self.config.update(timeout=1, lease_seconds=1.5)
