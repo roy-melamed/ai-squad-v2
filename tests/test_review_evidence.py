@@ -46,6 +46,39 @@ class Evidence(unittest.TestCase):
             report = self.f.scan()
             self.assertFalse(report["errors"], report)
 
+    def switch_to_correction(self):
+        self.f.config.pop("review_supplements")
+        first = next((j, r) for j, r in self.f.ledger.rows() if j["action"] == "review")
+        self.f.config["review_corrections"] = {"issue": delivery._key(self.results("publish")[0], *first)}
+
+    def test_uncertain_merge_cannot_be_replaced_by_another_publication(self):
+        self.gate.lost_merge = True
+        errors = [error for _ in range(16) for error in self.f.scan()["errors"]]
+        self.assertEqual(len(errors), 1)
+        self.assertTrue(errors[0].endswith(": uncertain stage"))
+        self.assertEqual(len(self.results("stage")), 1)
+        self.switch_to_correction()
+        self.scan(12)
+        self.assertEqual(len(self.results("publish")), 1)
+        self.assertEqual(len(self.results("repair")), 1)
+
+    def test_supplement_reservation_blocks_correction(self):
+        self.scan(1)
+        self.assertTrue(self.results("provision")[-1]["packet"]["review_supplement"])
+        self.switch_to_correction()
+        self.scan(8)
+        self.assertEqual(len(self.results("repair")), 1)
+
+    def test_correction_reservation_blocks_supplement(self):
+        self.switch_to_correction()
+        self.scan(1)
+        self.assertEqual(self.results("provision")[-1]["packet"]["phase"], "repair")
+        self.f.config.pop("review_corrections")
+        self.f.config["review_supplements"] = {"issue": delivery._key(self.plan)}
+        self.scan(8)
+        self.assertEqual(len(self.results("review")), 1)
+        self.assertFalse(self.results("attest"))
+
     def test_new_review_only_then_frozen_test(self):
         self.scan()
         first, fresh = self.results("review")

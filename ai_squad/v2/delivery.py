@@ -462,6 +462,27 @@ class _Cycle:
         packet = self.jobs[record["id"]][0]["packet"]
         return {key: packet[key] for key in ("owner", "deadline", "next_check")}
 
+    def _review_conflict(self, item, rejected, published, receipt, attempt, pin):
+        # A reservation commits us to one kind of follow-up, even if its
+        # acknowledgement was lost or its configuration was later removed.
+        marker = "review-correction/" + _key(published, rejected, receipt)
+        for job, _ in self._records(item):
+            packet = job["packet"]
+            if packet.get("input_revision") != item["revision"]:
+                continue
+            if (job["action"] in ("provision", "repair") and packet.get("phase") == "repair"
+                    and packet.get("attempt") == attempt + 1):
+                recorded = marker in packet.get("references", [])
+                if recorded != bool(pin) or (recorded and marker != "review-correction/" + pin):
+                    return True
+            if pin and ((packet.get("review_supplement") or {}).get("rejection") == rejected["id"]
+                        or (job["action"] in ("attest", "stage", "test", "provision")
+                            and (job["revision"] == rejected["revision"]
+                                 or (packet.get("integration") or {}).get("revision") == rejected["revision"])
+                            and (job["action"] != "provision" or packet["phase"] == "test"))):
+                return True
+        return False
+
     def _cancelled(self, item):
         # Only a successful retirement naming the provision itself is cancellation.
         return {j["packet"]["work"] for j, r in self._records(item, "retire")
@@ -1042,6 +1063,11 @@ class _Cycle:
                 # the exact published revision and failed independent review.
                 # Do not increase the normal limit or reuse a review session.
                 pin = self.config.get("review_corrections", {}).get(item["id"])
+                if attempt != self.config["max_repairs"]:
+                    pin = None
+                if (phase == "review" and published and supplement is None
+                        and self._review_conflict(item, job, published, receipt, attempt, pin)):
+                    return view("held", "conflicting review history", candidate=candidate, last=last)
                 if (pin and phase == "review" and published and supplement is None
                         and attempt == self.config["max_repairs"]
                         and published["revision"] == job["revision"]
