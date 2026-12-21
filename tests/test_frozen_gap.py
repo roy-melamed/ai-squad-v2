@@ -102,3 +102,64 @@ class FrozenGap(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.check()
             obj[key] = old
+
+
+class ArchivedRework(unittest.TestCase):
+    def setUp(self):
+        from copy import deepcopy
+        from ai_squad.v2.delivery import _key
+        original = FrozenGap("test_reported_gap")
+        original.setUp()
+        self.addCleanup(original.doCleanups)
+        self.rows, self.plan = original.rows, original.plan
+        (p, provision), (j, ack) = deepcopy(self.rows[2:4])
+        binding = dict(principal="repair", lease="expired", session="old")
+        p.update(id="prior-provision")
+        provision.update(p, binding=binding)
+        j.update(id="first")
+        j["packet"].update(attempt=1, binding=binding, references=[])
+        ack.update(j, status="received", lease="expired", session="old")
+        ack.pop("candidate")
+        investigation = dict(j, action="investigation", id="stall",
+                             packet=dict(j["packet"], operation="investigation", work="first",
+                                         reason="acknowledged worker stalled"))
+        pin = _key(j, ack)
+        self.engine = dict(max_repairs=2, local_rework={"EX-1": pin})
+        self.rows[3][0]["packet"].update(attempt=2, references=["local-rework/" + pin])
+        self.rows[2:2] = [(p, provision), (j, ack), (investigation, None)]
+
+    def check(self, probe=None):
+        return successor._frozen_gap(self.plan, self.rows, ["startup"], "dispatcher",
+                                     old_engine=self.engine, archived_ack=probe)
+
+    def test_confirmed_replacement_and_exact_archive(self):
+        requests = []
+        self.assertTrue(self.check(lambda *args: requests.append(args) is None))
+        self.assertEqual(requests, [("before", *self.rows[3])])
+        self.assertEqual(self.rows[3][1]["status"], "received")
+
+    def test_missing_or_live_worker(self):
+        for probe in (None, lambda *_: False):
+            with self.assertRaises(ValueError):
+                self.check(probe)
+
+    def test_unverified_replacement(self):
+        self.rows[6][0]["packet"]["references"] = []
+        with self.assertRaises(ValueError):
+            self.check(lambda *_: True)
+
+    def test_old_attempt_was_published(self):
+        self.rows[8][0]["packet"]["attempt"] = 1
+        with self.assertRaises(ValueError):
+            self.check(lambda *_: True)
+
+    def test_another_ack_or_refusal(self):
+        for status in ("received", "refused"):
+            self.rows[6][1]["status"] = status
+            with self.assertRaises(ValueError):
+                self.check(lambda *_: True)
+
+    def test_changed_ack(self):
+        self.rows[3][1]["native_id"] = "changed"
+        with self.assertRaises(ValueError):
+            self.check(lambda *_: True)

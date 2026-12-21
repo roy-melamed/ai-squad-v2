@@ -289,14 +289,7 @@ class EphemeralWorker:
                 AND ack IS NULL AND terminal IS NULL
                 AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.lease=leases.id AND r.step!=0)""",
                 (job["id"], _encode(job))).fetchone()
-        if not row or not row[0]:
-            return False
-        pid, start = json.loads(row[0])
-        _require(type(pid) is int and pid > 0 and isinstance(start, str) and start.isdigit())
-        try:
-            return _identity(pid) != row[0]
-        except FileNotFoundError:
-            return True
+        return bool(row and _stopped(row[0]))
 
     def closed_ack(self, job, receipt):
         """An expired deadline alone can never release a received reservation."""
@@ -307,7 +300,7 @@ class EphemeralWorker:
                 AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.lease=leases.id AND r.step=2)""",
                 (job["id"], _encode(job), receipt["lease"], _encode(job["packet"]["binding"]),
                  _encode(receipt))).fetchone()
-            return bool(row and row[0] and not _alive(row[0]))
+            return bool(row and _stopped(row[0]))
 
     def stalled(self, job):
         """A verified acknowledgment remains evidence even when a worker disappears."""
@@ -392,6 +385,24 @@ def _identity(pid):
     fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
     _require(fields[0] not in ("X", "Z"))
     return _encode([pid, fields[19]])
+
+
+def _stopped(identity):
+    """Positive evidence of exit or PID reuse, never just a failed liveness check."""
+    try:
+        pid, start = json.loads(identity)
+        if (type(pid) is not int or not 0 < pid < 2**31 or not isinstance(start, str)
+                or not re.fullmatch(r"0|[1-9][0-9]{0,19}", start)
+                or _encode([pid, start]) != identity):
+            return False
+        try:
+            current = _identity(pid)
+        except FileNotFoundError:
+            return True
+        observed = json.loads(current)[1]
+        return bool(re.fullmatch(r"0|[1-9][0-9]{0,19}", observed) and observed != start)
+    except (OSError, TypeError, ValueError, IndexError, KeyError, RecursionError):
+        return False
 
 
 def _alive(identity):

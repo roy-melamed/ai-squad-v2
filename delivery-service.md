@@ -507,3 +507,14 @@ a dead process, no response and no work or retirement request. They check
 this on every scan. A fresh setup uses a different identity. The actual
 review still has one reservation. A timeout, an acknowledged assignment,
 a refusal, a guarded supplement or a second setup loss cannot use this path.
+
+### A correction after an interrupted local repair
+
+A frozen build may have an earlier local repair that stopped after acknowledging
+work. The supervisor rechecks the archived worker database on each comparison
+and scan. It requires the exact acknowledgment, a closed lease, a stopped
+worker, a recorded investigation and a replacement that references the same
+approved local repair decision. The original attempt must never have reached
+publication. Its acknowledgment stays in the journal. A missing database, a
+live worker, any other uncertain operation or a refusal keeps the item held.
+All checks on the later protected merge and its failed verification still apply.
