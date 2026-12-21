@@ -135,8 +135,11 @@ def _materialize(cfg, job, writable):
     # are no worktrees, alternates, linked files, templates or remote fetches.
     target.mkdir(mode=0o700)
     _git(target, "init", "--quiet", "--template=")
-    _git(target, "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--no-recurse-submodules",
-         str(source), revision)
+    _git(target, "-c", "fetch.fsckObjects=true", "fetch", "--update-shallow", "--no-tags",
+         "--no-recurse-submodules", str(source), revision)
+    # A detached fetch can succeed without carrying a shallow boundary.
+    # Detect broken ancestry before this copy can become a repair source.
+    _git(target, "fsck", "--connectivity-only", "--no-dangling", revision)
     _git(target, "checkout", "--quiet", "--detach", revision)
     _git(target, "remote", "add", "origin", f'https://github.com/{cfg["repository"]}.git')
     if writable:

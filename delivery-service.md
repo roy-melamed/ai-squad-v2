@@ -495,3 +495,15 @@ The dispatcher checks for the corresponding recorded exhaustion, carries
 forward the rejection and starts from the original protected base. All review,
 testing and publication gates still apply. This cannot resume a refusal, an
 uncertain delivery, a failed test or another failed correction.
+
+### Interrupted review setup
+
+A reviewer setup that never completed can be replaced once. Bind
+`engine.review_setups` for the affected outcome to the canonical digest
+`_key(original_provision_job)` through the normal compared switch.
+The original reservation stays pending in the journal. Both comparison and
+delivery require the exact first review setup, a claimed and closed lease,
+a dead process, no response and no work or retirement request. They check
+this on every scan. A fresh setup uses a different identity. The actual
+review still has one reservation. A timeout, an acknowledged assignment,
+a refusal, a guarded supplement or a second setup loss cannot use this path.
