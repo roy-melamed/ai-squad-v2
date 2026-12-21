@@ -1,6 +1,8 @@
-"""Verify a fresh assignment against one retired, reported diagnostic."""
+"""Verify a fresh assignment against a retired diagnostic or a frozen build with a verified defect."""
 
 from hashlib import sha256
+import os
+from pathlib import Path
 
 from .dispatch import digest
 from .intake import _bytes, _hex, _material, _pinned
@@ -13,6 +15,9 @@ def verify(key, ref, binding, archives):
     fields = {"project", "repository", "generation", "approval", "key", "issue", "prior_generation",
               "registry", "prior_binding", "history", "assessment", "retirement", "report",
               "revision", "criterion", "expected", "material"}
+    correction = "failed_check" in plan
+    if correction:
+        fields.add("failed_check")
     require(set(plan) == fields and all(plan[k] == engine[k]
             for k in ("project", "repository", "generation", "approval"))
             and plan["key"] == key and plan["issue"] == route["id"]
@@ -37,7 +42,7 @@ def verify(key, ref, binding, archives):
             and sum(other["id"] == old["id"] for other in old_jira["routes"].values()) == 1
             and previous["prd"] == binding["prd"] and previous["handover"] == binding["handover"]
             and all(previous[k] == binding[k] for k in ("predecessor", "checkpoint"))
-            and old["id"] == route["id"] and key in old_engine["diagnostics"]
+            and old["id"] == route["id"] and (correction or key in old_engine["diagnostics"])
             and old["authorized"] is True and not old.get("blocked") and not old.get("question")
             and key not in manifest["holds"] and key not in previous["holds"]
             and key not in old_jira["holds"]
@@ -52,6 +57,23 @@ def verify(key, ref, binding, archives):
             and _material(plan, {**old, "instruction": old["expected"],
                                  "checkout": (None, old["revision"])}, prd),
             "missing substantive successor evidence")
+
+    if correction:
+        require(set(old_jira["routes"]) == {key} and key not in old_engine.get("diagnostics", [])
+                and not previous.get("successors") and route == dict(old, revision=plan["revision"])
+                and previous["epics"] == binding["epics"]
+                and previous["acceptance"]["requirements"] == binding["acceptance"]["requirements"]
+                and previous["acceptance"]["directory"] != binding["acceptance"]["directory"]
+                and all(name in previous and name in binding for name in ("publication", "review_app", "stage"))
+                and plan["material"]["kind"] == "revision", "changed correction scope")
+        requirements = previous["acceptance"]["requirements"][key]
+        markers = _frozen_gap(plan, rows, requirements, old_engine["coordinator"])
+        test, = [(j, r) for j, r in rows if j["action"] == "test"]
+        scope = digest([engine["approval"], requirements, *test])
+        directory = Path(previous["acceptance"]["directory"])
+        require(directory.is_dir() and directory.resolve() == directory
+                and not os.path.lexists(directory / (scope + ".json")), "previous coverage changed")
+        return generation, dict(markers=markers, jira=_mapping(old_jira), issue=route["id"])
 
     local = {"freeze", "input", "investigation", "policy-hold", "decision"}
     require(all(job["action"] in local or (receipt and receipt["status"] in ("pass", "fail", "refused"))
@@ -118,5 +140,99 @@ def verify(key, ref, binding, archives):
             and tail["last_result"] == assessed["evidence"]
             and all(tail[k] == investigation["packet"][k] for k in ("next_check", "deadline")),
             "final diagnostic report changed")
-    projection_mapping = {k: old_jira[k] for k in ("roles", "states", "active_by_phase", "queued_by_phase") if k in old_jira}
-    return generation, dict(markers=markers, jira=projection_mapping, issue=route["id"])
+    return generation, dict(markers=markers, jira=_mapping(old_jira), issue=route["id"])
+
+
+def _mapping(jira):
+    return {k: jira[k] for k in ("roles", "states", "active_by_phase", "queued_by_phase") if k in jira}
+
+
+def _frozen_gap(plan, rows, requirements, coordinator):
+    """A single correction starts at the verified merge, never at a failed or uncertain publication."""
+    frozen = plan["revision"]
+    failure = _decode(_pinned(plan["failed_check"], private=True))
+    require(failure["revision"] == frozen and failure["issue"] == plan["issue"]
+            and failure["status"] == "fail" and failure["check"] in requirements
+            and _pinned(failure["observation"], private=True).strip(), "missing failure observation")
+    actions = {}
+    workers, retired, provisions = {}, {}, {}
+    markers = []
+    for i, (job, result) in enumerate(rows):
+        op, packet = job["action"], job["packet"]
+        require(job["outcome"] == plan["key"] and job["project"] == plan["project"]
+                and job["criterion"] == plan["criterion"] and packet["repository"] == plan["repository"]
+                and packet["generation"] == plan["prior_generation"] and packet["operation"] == op,
+                "foreign operation")
+        actions.setdefault(op, []).append((i, job, result))
+        if op in ("freeze", "input", "investigation"):
+            require(result is None, "unexpected local receipt")
+            continue
+        require(result and all(result[k] == v for k, v in job.items())
+                and result["status"] in (("pass", "fail") if op in ("assess", "review") else ("pass",))
+                and result["native_id"] and result["evidence"], "unsettled operation")
+        if op == "project":
+            intent = packet["intent"]
+            view = intent["projection"]
+            require(result["observed"] == intent and intent["project"] == plan["project"]
+                    and intent["outcome"] == plan["key"] and intent["revision"] == packet["input_revision"]
+                    and view["question"] is None and view["state"] in ("open", "active", "held", "investigation"),
+                    "unverified report")
+            markers.append(dict(id=result["native_id"], evidence=result["evidence"],
+                                token=digest(job), projection=view))
+        elif op == "provision":
+            lease = result["binding"]["lease"]
+            require(lease not in provisions, "ambiguous lease")
+            provisions[lease] = result["binding"]
+        elif op == "retire":
+            work = packet["work"]
+            require(work in workers and work not in retired and packet["binding"] == workers[work]
+                    and all(result[k] == workers[work][k] for k in ("lease", "session")), "unmatched retirement")
+            retired[work] = result
+        elif op in ("assess", "repair", "review", "test", "investigate"):
+            binding = packet["binding"]
+            require(job["id"] not in workers and provisions.pop(binding["lease"]) == binding
+                    and all(result[k] == binding[k] for k in ("lease", "session")), "unmatched work")
+            workers[job["id"]] = binding
+        else:
+            require(op in ("publish", "attest", "stage"), "unexpected history")
+    require(not provisions and workers.keys() == retired.keys(), "unretired operation")
+    (_, source, _), = actions["input"]
+    (_, freeze, _), = actions["freeze"]
+    (a, _, attest), = actions["attest"]
+    (s, stage_job, stage), = actions["stage"]
+    (t, test_job, test), = actions["test"]
+    (g, gap_job, gap), = actions["investigate"]
+    report_index, _, report = actions["project"][-1]
+    base = stage["baseline"]
+    head = stage["revision"]
+    repair_index, _, repair = actions["repair"][-1]
+    pub_index, _, published = actions["publish"][-1]
+    _, _, reviewed = actions["review"][-1]
+    proof = test_job["packet"]["integration"]
+    manifest = proof["manifest"]
+    require(source["revision"] == base and freeze["revision"] == freeze["packet"]["approval"] == plan["approval"]
+            and freeze["packet"]["expected"] == plan["expected"]
+            and all(j["packet"]["input_revision"] == base for j, _ in rows)
+            and repair_index < pub_index < actions["review"][-1][0] < a < s < t < g < report_index
+            and published["packet"]["repair"] == repair and repair["candidate"] == head
+            and str(manifest["pull"]) == published["native_id"]
+            and len({r["packet"]["binding"]["principal"] for r in (repair, reviewed, test, gap)}) == 4
+            and attest["packet"]["published"] == published and attest["packet"]["review"] == reviewed
+            and reviewed["status"] == "pass" and reviewed["revision"] == published["revision"] == head
+            and stage_job["packet"]["review"] == dict(reviewed, attested=True, evidence=attest["evidence"])
+            and stage["protected"] is stage["verified"] is proof["verified"] is proof["protected"] is True
+            and proof["checks"] == "pass" and proof["digest"] == stage["digest"] == digest(manifest)
+            and manifest["review"]["state"] == "APPROVED" and str(manifest["review"]["id"]) == attest["native_id"]
+            and manifest["head"] == proof["revision"] == head and manifest["baseline"] == proof["baseline"] == base
+            and manifest["frozen"] == stage["native_id"] == proof["frozen"] == test["revision"] == frozen
+            and manifest["branch"] == "stage", "changed integration")
+    question = gap_job["packet"]["gap"]
+    tail = markers[-1]["projection"]
+    require(gap_job["packet"]["coverage_scope"] == digest([plan["approval"], requirements, test_job, test])
+            and question["source"] == test_job["id"] and failure["check"] in question["missing"]
+            and gap_job["revision"] == frozen and gap_job["packet"]["integration"] == proof
+            and digest(gap) == plan["assessment"] and digest(retired[gap_job["id"]]) == plan["retirement"]
+            and digest(report) == plan["report"] and len({m["id"] for m in markers}) == len(markers)
+            and tail["candidate"] == frozen and tail["state"] == "held" and tail["owner"] == coordinator
+            and tail["last_result"] == gap["evidence"], "missing frozen gap report")
+    return markers
