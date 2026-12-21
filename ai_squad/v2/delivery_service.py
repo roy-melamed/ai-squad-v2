@@ -238,7 +238,12 @@ def _verification(state, binding):
             and engine["approval"] == binding["prd"]["sha256"]
             and engine["capacity"] == binding["worker"]["capacity"]
             and set(binding["holds"]) == set(jira["holds"]), "crossed delivery binding")
-    if engine.get("repair_failed_checks") or engine.get("review_supplements") or engine.get("frozen_retests"):
+    if engine.get("review_corrections"):
+        pins = set(engine["review_corrections"])
+        require(pins <= jira["routes"].keys() and not pins.intersection(engine.get("review_supplements", {})),
+                "unbound or competing review correction")
+    if any(engine.get(field) for field in ("repair_failed_checks", "review_supplements",
+                                          "frozen_retests", "review_corrections")):
         require({"publication", "review_app", "stage"} <= binding.keys(), "missing CI correction adapters")
     if engine.get("frozen_retests"):
         require("stage" in binding and set(engine["frozen_retests"]) <= jira["routes"].keys(),

@@ -80,11 +80,13 @@ def _config(config, ledger):
     fields = ("project", "repository", "approval", "generation", "human", "coordinator")
     limits = ("max_repairs", "capacity", "next_check_seconds", "investigation_seconds")
     diagnostics = config.get("diagnostics", [])
-    for field in ("review_supplements", "frozen_retests", "local_rework"):
+    for field in ("review_supplements", "frozen_retests", "local_rework", "review_corrections"):
         pins = config.get(field, {})
         if (not isinstance(pins, dict) or any(
                 not _text(key) or not isinstance(pin, str) or len(pin) != 64
                 or not all(c in "0123456789abcdef" for c in pin) for key, pin in pins.items())):
+            if field == "review_corrections":
+                raise ValueError("invalid review correction pin")
             if field == "local_rework":
                 raise ValueError("invalid local rework pin")
             raise ValueError("invalid review evidence pin" if field == "review_supplements"
@@ -1036,6 +1038,21 @@ class _Cycle:
                         continue
                     if run and not retest:
                         self._cancel_unused_test(item, attempt + 1)
+                # A newly authorized correction after exhaustion is bound to
+                # the exact published revision and failed independent review.
+                # Do not increase the normal limit or reuse a review session.
+                pin = self.config.get("review_corrections", {}).get(item["id"])
+                if (pin and phase == "review" and published and supplement is None
+                        and attempt == self.config["max_repairs"]
+                        and published["revision"] == job["revision"]
+                        and pin == _key(published, job, receipt)
+                        and any(j["packet"]["work"] == job["id"]
+                                and j["packet"]["reason"] == "bounded correction exhausted"
+                                for j, _ in self._records(item, "investigation"))):
+                    references.append("review-correction/" + pin)
+                    candidate, published = item["revision"], None
+                    phase, attempt = "repair", attempt + 1
+                    continue
                 # An explicit investigation can authorize one more independent
                 # review with previously missing CI evidence, never more edits.
                 if (phase == "review" and published and attempt == self.config["max_repairs"]

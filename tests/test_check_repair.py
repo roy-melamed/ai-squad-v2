@@ -97,6 +97,52 @@ class Correction(unittest.TestCase):
     def records(self, action):
         return [j for j, _ in self.f.ledger.rows() if j["action"] == action]
 
+    def exhausted(self):
+        from ai_squad.v2.delivery import _key
+        self.f.worker.review_fails = True
+        self.scan()
+        rows = self.f.ledger.rows()
+        publication = [r for j, r in rows if j["action"] == "publish"][-1]
+        job, rejected = [(j, r) for j, r in rows if j["action"] == "review"][-1]
+        self.assertEqual(rejected["status"], "fail")
+        self.assertEqual(len(self.records("repair")), 2)
+        return _key(publication, job, rejected)
+
+    def test_investigated_review_correction_is_exact_and_one_shot(self):
+        pin = self.exhausted()
+        self.f.config["review_corrections"] = {"issue": "a" * 64}
+        self.scan(3)
+        self.assertEqual(len(self.records("repair")), 2)
+        self.f.worker.review_fails = False
+        submit = self.gate.submit
+
+        def with_manifest(job, current):
+            result = submit(job, current)
+            if job["action"] == "stage":
+                result["digest"] = None  # This fixture has no manifest.
+            return result
+
+        self.gate.submit = with_manifest
+        self.f.config["review_corrections"]["issue"] = pin
+        self.scan()
+        repairs = self.records("repair")
+        self.assertEqual(len(repairs), 3)
+        self.assertEqual(repairs[-1]["revision"], "base")
+        self.assertIn("fixed-2", repairs[-1]["packet"]["exclude_revisions"])
+        self.assertEqual(repairs[-1]["packet"]["references"][-1], "review-correction/" + pin)
+        self.assertEqual(self.gate.calls, [("publish", "fixed-1"), ("publish", "fixed-2"),
+                                         ("publish", "fixed-3"), ("attest", "fixed-3"), ("stage", "fixed-3")])
+        self.assertEqual([j["revision"] for j in self.records("test")], ["frozen-fixed-3"])
+
+    def test_rejection_after_investigation_stays_open(self):
+        self.f.config["review_corrections"] = {"issue": self.exhausted()}
+        self.scan()
+        self.assertEqual(len(self.records("repair")), 3)
+        self.assertEqual(len(self.records("review")), 3)
+        self.assertEqual(self.records("test"), [])
+        self.assertEqual(self.gate.calls[-1], ("publish", "fixed-3"))
+        self.assertEqual(self.f.scan()["outcomes"]["issue"]["state"], "investigation")
+
     def test_once_then_fresh_review(self):
         self.scan()
         self.assertEqual(self.gate.calls, [("publish", "fixed-1"), ("attest", "fixed-1"),
