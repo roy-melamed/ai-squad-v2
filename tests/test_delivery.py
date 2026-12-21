@@ -410,6 +410,57 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(test["packet"]["integration"], provision["packet"]["integration"])
         self.assertEqual(test["revision"], test["packet"]["integration"]["manifest"]["frozen"])
 
+    def prepare_local(self, stalled=False):
+        from ai_squad.v2.delivery import _key
+
+        if stalled:
+            self.worker.ack_phase = "repair"
+            self.worker.stalled = lambda job: True
+            self.worker.withhold = True
+            self.until("investigation")
+            self.worker.ack_phase = None
+        else:
+            for _ in range(12):
+                self.scan()
+                if any(j["action"] == "retire" and j["packet"]["phase"] == "repair"
+                       for j in self.worker.calls):
+                    break
+        job, result = next((j, r) for j, r in self.ledger.rows() if j["action"] == "repair")
+        self.config.update(max_repairs=2, local_rework={"issue": _key(job, result)})
+        return job, result
+
+    def test_only_retired_local_result_can_be_superseded(self):
+        original = self.prepare_local()
+        self.until("acceptance")
+        self.assertIn(original, self.ledger.rows())
+        repairs = [j for j in self.worker.calls if j["action"] == "repair"]
+        self.assertEqual([j["packet"]["attempt"] for j in repairs], [1, 2])
+        self.assertIn("fixed-1", repairs[1]["packet"]["exclude_revisions"])
+        self.assertEqual([j["revision"] for j in self.worker.calls if j["action"] == "review"], ["fixed-2"])
+
+    def test_ack_requires_closed_mailbox_and_new_session(self):
+        original = self.prepare_local(True)
+        self.assertEqual(self.scan()["outcomes"]["issue"]["state"], "held")
+        self.worker.bindings.clear()
+        self.worker.closed_ack = lambda j, r: (j, r) == original
+        self.until("acceptance")
+        self.ledger = DeliveryLedger(self.root, "demo", existing=True)
+        self.scan()
+        self.assertIn(original, self.ledger.rows())
+        repairs = [j for j in self.worker.calls if j["action"] == "repair"]
+        self.assertEqual(len(repairs), 2)
+        self.assertNotEqual(repairs[0]["packet"]["binding"], repairs[1]["packet"]["binding"])
+
+    def test_rework_never_replays_after_pin_or_hold_change(self):
+        self.prepare_local()
+        pin = self.config["local_rework"]["issue"]
+        self.config["local_rework"]["issue"] = "a" * 64
+        self.assertEqual(self.scan()["outcomes"]["issue"]["state"], "held")
+        self.config["local_rework"]["issue"] = pin
+        self.tracker.items["issue"]["held"] = True
+        self.assertEqual(self.scan()["outcomes"]["issue"]["state"], "held")
+        self.assertEqual(len([j for j in self.worker.calls if j["action"] == "repair"]), 1)
+
     def test_explicit_hold_is_retained_on_source_change(self):
         item = self.tracker.items["issue"]
         item["held"] = True

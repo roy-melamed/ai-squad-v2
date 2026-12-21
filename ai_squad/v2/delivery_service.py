@@ -566,6 +566,12 @@ def propose(state, binding, observed_at):
     with closing(sqlite3.connect(":memory:")) as db:
         db.execute("CREATE TABLE leases(principal, live)")
         preview = _Preview(binding, observed_at, rows, db)
+        if engine.get("local_rework"):
+            # The comparison uses the incumbent mailbox read-only, before
+            # profile rotation. Simulated leases cannot prove retirement.
+            _private(folder / "leases.sqlite3", stat.S_ISREG)
+            mailbox = SimpleNamespace(path=folder / "leases.sqlite3")
+            preview.closed_ack = lambda j, r: EphemeralWorker.closed_ack(mailbox, j, r)
         preview.run(outcomes)
     require(not preview.report["errors"], "unable to plan delivery")
     for key, item in items.items():

@@ -281,6 +281,17 @@ class EphemeralWorker:
             _require(row)
             return json.loads(row[0]) if row[0] else None, row[1]
 
+    def closed_ack(self, job, receipt):
+        """An expired deadline alone can never release a received reservation."""
+        with _database(self.path) as db:
+            row = db.execute("""SELECT identity FROM requests JOIN leases ON requests.lease=leases.id
+                WHERE requests.id=? AND job=? AND step=1 AND claimed=1 AND live=0
+                AND lease=? AND binding=? AND ack=? AND terminal IS NULL
+                AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.lease=leases.id AND r.step=2)""",
+                (job["id"], _encode(job), receipt["lease"], _encode(job["packet"]["binding"]),
+                 _encode(receipt))).fetchone()
+            return bool(row and row[0] and not _alive(row[0]))
+
     def stalled(self, job):
         """A verified acknowledgment remains evidence even when a worker disappears."""
         with _database(self.path) as db:

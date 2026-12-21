@@ -457,3 +457,18 @@ The writer checks actual Jira membership, frozen proofs and image bytes.
 Reservations survive a lost response. Reconcile missing receipts before
 another attempt. An epic review is a request for the owner's decision,
 never an automatic acceptance, release or permission to spend.
+
+### Superseding an unpublished local repair
+
+The optional engine map `local_rework` binds an issue to the SHA-256 of the canonical
+JSON array containing the original repair job and its observed receipt. Only use it
+after an independent investigation confirms a local defect, no publication or
+other side effects, and no policy refusal. Preserve that investigation and the
+replacement package in the operator evidence. Compare the change and get a
+fresh activation decision before enabling it. Set the repair ceiling to two.
+
+The first attempt must have passed and retired, or stalled with a matching
+acknowledgment and a closed native mailbox. A timeout is insufficient. The
+dispatcher preserves the original receipt and excludes the discarded candidate.
+It provisions a fresh session from the pinned base. Publication, independent
+review, protected checks, integration, testing and evidence gates still apply.

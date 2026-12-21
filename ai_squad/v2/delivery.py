@@ -80,11 +80,13 @@ def _config(config, ledger):
     fields = ("project", "repository", "approval", "generation", "human", "coordinator")
     limits = ("max_repairs", "capacity", "next_check_seconds", "investigation_seconds")
     diagnostics = config.get("diagnostics", [])
-    for field in ("review_supplements", "frozen_retests"):
+    for field in ("review_supplements", "frozen_retests", "local_rework"):
         pins = config.get(field, {})
         if (not isinstance(pins, dict) or any(
                 not _text(key) or not isinstance(pin, str) or len(pin) != 64
                 or not all(c in "0123456789abcdef" for c in pin) for key, pin in pins.items())):
+            if field == "local_rework":
+                raise ValueError("invalid local rework pin")
             raise ValueError("invalid review evidence pin" if field == "review_supplements"
                              else "invalid frozen retest pin")
     if (not all(_text(config.get(key)) for key in fields)
@@ -168,6 +170,7 @@ class _Cycle:
         self.checks = checks
         self.now = now
         self.report = report
+        self.excluded_repairs = set()
         self.jobs = {job["id"]: (job, receipt) for job, receipt in ledger.rows()}
         foreign = [job for job, _ in self.jobs.values()
                    if job["action"] not in (*_ACTIONS, *_LOCAL)
@@ -285,10 +288,45 @@ class _Cycle:
             self.report["errors"].append(job["id"] + ": uncertain " + job["action"])
             self._hold({"id": job["outcome"]}, job["action"] + " receipt unresolved")
 
+    def _rework(self, key):
+        """Exclude a pinned local attempt. No invented terminal or retirement receipt."""
+        pin = self.config.get("local_rework", {}).get(key)
+        if not pin:
+            return None
+        rows = self._records({"id": key})
+        first = [(j, r) for j, r in rows if j["action"] == "repair" and j["packet"]["attempt"] == 1]
+        if len(first) != 1:
+            raise ValueError("no unique first repair")
+        job, receipt = first[0]
+        if (not job or not receipt or self.config["max_repairs"] != 2
+                or _key(job, receipt) != pin
+                or any(j["action"] in ("publish", "stage", "attest", "review", "test")
+                       and (j["revision"] == receipt.get("candidate")
+                            or j["packet"].get("attempt") == 1
+                            or j["packet"].get("repair", {}).get("id") == job["id"])
+                       for j, _ in rows)):
+            raise ValueError("unverified local rework")
+        retirement = [r for j, r in rows if j["action"] == "retire"
+                      and j["packet"]["work"] == job["id"]]
+        if receipt["status"] == "pass" and len(retirement) == 1 and (retirement[0] or {}).get("status") == "pass":
+            return job["id"]
+        if (receipt["status"] == "received" and not retirement
+                and any(j["action"] == "investigation" and j["packet"]["work"] == job["id"]
+                        and j["packet"]["reason"] == "acknowledged worker stalled" for j, _ in rows)
+                and getattr(self.worker, "closed_ack", lambda *_: False)(job, receipt) is True):
+            return job["id"]
+        raise ValueError("local repair not closed")
+
     def recover(self):
         for job, receipt in list(self.jobs.values()):
             if job["action"] in _LOCAL or _terminal(receipt):
                 continue
+            if job["action"] == "repair" and job["packet"]["attempt"] == 1:
+                try:
+                    if self._rework(job["outcome"]) == job["id"]:
+                        continue
+                except ValueError:
+                    pass  # A new terminal result must still be read back.
             adapter = self.tracker if job["action"] == "project" else self.worker
             if job["action"] in ("stage", "publish", "attest"):
                 adapter = getattr(self.checks, job["action"], None)
@@ -319,6 +357,8 @@ class _Cycle:
             binding = job["packet"].get("binding") or (receipt or {}).get("binding")
             if binding and not _denied(job, receipt):
                 leases.add(binding["lease"])
+                if job["id"] in self.excluded_repairs:
+                    retired.add(binding["lease"])
                 if action == "retire" and receipt and receipt["status"] == "pass":
                     retired.add(binding["lease"])
         return unresolved + len(leases - retired)
@@ -813,7 +853,17 @@ class _Cycle:
             if result["state"] != "verified":
                 return view("held", "reconcile changed proof on completed ticket")
             return result
-        stalled_view = self._stalled_view(item, records)
+        try:
+            excluded = self._rework(item["id"])
+        except ValueError:
+            return view("held", "reconcile local rework")
+        if excluded:
+            prior = self.jobs[excluded][0]
+            if (prior["revision"] != item["revision"] or prior["criterion"] != item["criterion"]
+                    or prior["packet"]["input_revision"] != item["revision"]):
+                return view("held", "changed local rework input")
+            self.excluded_repairs.add(excluded)
+        stalled_view = self._stalled_view(item, [(j, r) for j, r in records if j["id"] != excluded])
         if stalled_view is not None:
             return stalled_view
         if any(job["action"] == "investigation" and job["packet"]["reason"] == "bounded correction exhausted"
@@ -926,6 +976,16 @@ class _Cycle:
                 if run:
                     self._cancel_unused_test(item, job["id"], "investigate")
                 return view("held", "candidate mismatch", candidate=candidate, last=last)
+            if job["id"] == excluded:
+                # Start from the unchanged base with a new identity and references.
+                principal = job["packet"]["binding"]["principal"]
+                authors.add(principal)
+                producers.add(principal)
+                references.append("local-rework/" + _key(job, receipt))
+                if receipt.get("candidate"):
+                    revisions.append(receipt["candidate"])
+                attempt += 1
+                continue
             if not _terminal(receipt):
                 acknowledged = receipt is not None and receipt["status"] == "received"
                 return view("active" if acknowledged else "held", phase if acknowledged else "worker readback",
