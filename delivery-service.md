@@ -478,3 +478,20 @@ acknowledgment and a closed native mailbox. A timeout is insufficient. The
 dispatcher preserves the original receipt and excludes the discarded candidate.
 It provisions a fresh session from the pinned base. Publication, independent
 review, protected checks, integration, testing and evidence gates still apply.
+
+### A new finding after the repair limit
+
+A failed review at the limit opens an investigation. Keep the original PR and
+verdict. If independent diagnosis identifies a distinct correction, an operator
+can bind one additional repair to that specific rejection in the next verified
+release. Set the optional engine map `review_corrections` for that issue to
+the canonical digest of the array containing the publication receipt, review
+job and failed review receipt. Include the diagnosis and reviewed changes in
+the activation evidence. Keep the original repair limit and give the worker
+a fresh lease for the next attempt. Never combine a correction with a review
+supplement for the same issue.
+
+The dispatcher checks for the corresponding recorded exhaustion, carries
+forward the rejection and starts from the original protected base. All review,
+testing and publication gates still apply. This cannot resume a refusal, an
+uncertain delivery, a failed test or another failed correction.
