@@ -1,26 +1,57 @@
 # How AI Squad V2 works
 
-Imagine two customers trying to book the last seat. The owner wants **one confirmed booking**, even if both requests arrive together. Does the squad need to write code? It starts by finding out.
+Two customers try to book the last seat. A test checks only that the system never double-books. Should the owner accept the result? **A system that rejects both customers would pass that test.** The owner wants exactly one person to get the seat.
 
-This guide follows the [delivery supervisor](../delivery-service.md) with interviews, Jira epics, protected integration and evidence checks enabled. The booking story is illustrative. The [local pilot](../README.md#try-the-isolated-pilot) exercises a smaller, isolated version with fixtures.
+**Specification-driven development (SDD)** turns that distinction into a rule the squad can test before and after a change. **Human in the loop (HITL)** determines who makes the judgment behind the rule and who accepts the outcome. In the diagram, follow the purple owner decisions and the blue checks against the specification.
 
-[![From owner answers and Jira tasks through the scheduler, assessment, optional repair, review, integration, independent testing and evidence checks to one epic review.](workflow.svg)](workflow.svg)
+[![The owner defines the outcome. The squad turns it into testable criteria, checks the current build, repairs defects and verifies each task. The owner reviews the combined result once on the Jira epic.](workflow.svg)](workflow.svg)
 
-[Planning](#1-plan-the-outcome) · [Scheduling](#2-decide-what-can-run) · [Delivery](#3-follow-one-ticket) · [Recovery](#4-recover-without-duplicating-work) · [Proof](#5-check-what-the-test-actually-proved) · [Epic review](#6-review-the-result-once) · [Try it](#try-it-locally)
+This example illustrates the [delivery supervisor](../delivery-service.md) with interviews, Jira epics, protected integration and evidence checks enabled. The [local pilot](../README.md#try-the-isolated-pilot) exercises a smaller version with fixtures.
+
+[From answer to spec](#1-plan-the-outcome) · [When to ask the owner](#when-does-the-owner-step-in) · [Scheduling](#2-decide-what-can-run) · [Delivery](#3-follow-one-ticket) · [Recovery](#4-recover-without-duplicating-work) · [Proof](#5-check-what-the-test-actually-proved) · [Epic review](#6-review-the-result-once) · [Try it](#try-it-locally)
 
 ## 1. Plan the outcome
 
-**The owner decides what success looks like.** The agent checks the project first, then uses the [Grill Me interview](../skills/squad-it/workflow.md) to ask the remaining questions together with recommendations. In this example the owner chooses a single winner and a clear “sold out” response for the other customer.
+### From a human decision to a test
 
-The agent keeps the specification and acceptance criteria internally. A trusted adapter checks the original answers, the owner, the project and the interpretation. Open questions, a revoked answer or a changed brief prevent the new scope from proceeding. The owner does not need to approve the same requirements a second time in a document.
+The agent checks the project first. It uses the [Grill Me interview](../skills/squad-it/workflow.md) to ask the remaining product questions together, each with a recommendation. One exchange might look like this.
 
-A project operator links the work under one Jira epic, maps the actual statuses and owners, and enrolls each task with its requirements, dependencies, limits and trusted verifiers. The operator must also verify the project configuration and obtain the [runtime authorization](../HANDOVER.md) for live use. A new Jira card alone cannot start a worker.
+> **Agent** — If two people request the last seat at once, what should the second person see? I recommend confirming one booking and showing “Sold out” to the other person before payment.
+>
+> **Owner** — Yes. Exactly one person gets the seat. The other should see “Sold out” and be unable to pay.
 
-| Example epic · Book the last seat | What the verifier must establish | What the owner sees |
+That answer settles the product choice. The squad writes the specification internally. The [interview validator](../ai_squad/v2/interview.py) checks that every question is resolved and uses a trusted adapter to verify the original exchange, owner, project and interpretation. The owner can answer in ordinary language without signing off on a second document.
+
+**The squad defines and freezes the acceptance criteria before implementation.** For the booking example, the internal specification could read as follows.
+
+| Step | Observable behavior |
+| --- | --- |
+| Given | Seat A12 is available and has no bookings. |
+| When | Two different customers submit valid requests for A12 at the same time. |
+| Then | Exactly one request succeeds and one returns a conflict. Exactly one booking exists for A12. |
+| And | The unsuccessful customer sees “Sold out” and cannot proceed to payment. |
+
+The rule leaves the implementation open. An engineer can change how the database handles concurrent requests. They cannot make a failing test pass by weakening “exactly one” to “at most one.”
+
+A project operator links tasks under one Jira epic, maps statuses and owners, and enrolls the work with its criteria, dependencies, limits and trusted verifiers. Live use also requires [runtime authorization](../HANDOVER.md). Creating a Jira card alone cannot start a worker.
+
+| Epic · Book the last seat | What the squad verifies privately | What the owner sees on the epic |
 | --- | --- | --- |
-| Booking API | Two simultaneous requests yield one booking and one conflict | Sanitized request and result |
-| Checkout page | The second customer sees “Sold out” and cannot pay | Browser screenshot |
-| Database constraint | Concurrent writes cannot allocate the seat twice | No separate demo |
+| Booking API | One success and one conflict for simultaneous requests | A sanitized request and response |
+| Checkout page | The unsuccessful customer sees “Sold out” and cannot proceed | A real browser screenshot |
+| Database constraint | Exactly one booking survives the concurrent writes | No separate demo |
+
+### When does the owner step in?
+
+| What happens | Who acts next and why |
+| --- | --- |
+| Both customers get a confirmation. | **The squad** repairs the defect within the authorized limits and verifies the same rule again. |
+| The test reports success but never checks the saved booking. | **The squad** investigates and keeps the task open until a trusted verifier supplies the missing observation. |
+| Someone proposes a waitlist instead of “Sold out.” | **The owner** decides whether to change the behavior. The squad revisits only that choice and updates the criteria before implementing a change. |
+| All three tasks pass and the examples are ready. | **The owner** reviews the booking experience once on the epic. The squad handles individual task completion. |
+| The team wants to deploy the accepted build. | **The operator** checks for separate release permission. Epic acceptance alone cannot start a deployment. |
+
+An unresolved or revoked answer blocks the affected scope. Unrelated eligible work can continue. A technical reviewer independently checks the code. The owner judges whether the demonstrated behavior solves the original problem.
 
 ### Where does Squad Home fit?
 
@@ -53,9 +84,9 @@ The dispatcher selects a capability such as review or test. An adapter translate
 
 ## 3. Follow one ticket
 
-**The booking API already passes.** If assessment shows the current code satisfies the criterion, V2 checks the required proof for that revision. It can verify the task without a pull request.
+**One success, one conflict.** If assessment shows the current code satisfies the criterion, V2 checks the required proof for that revision. It can verify the task without a pull request.
 
-**The booking API grants both requests.** With the corresponding adapters and permissions enabled, the change follows this route over multiple scans.
+**Two successes or two conflicts.** Either outcome breaks the rule. With the corresponding adapters and permissions enabled, the change follows this route over multiple scans.
 
 | Step | What allows the next step |
 | --- | --- |
@@ -117,7 +148,7 @@ This distinction matters when tracing automation. The verifier can run outside t
 
 The [epic reconciler](../ai_squad/v2/epics.py) checks the configured children against actual Jira membership. A verified child can reach technical completion while siblings remain open. The [Jira adapter](../ai_squad/v2/epic_jira.py) checks the target status, ownership and parent and reads back each change.
 
-For the booking example, the owner sees a browser capture of the sold-out state and one compact API example. Here is an illustrative response.
+The owner can now compare the original answer with the result. Does the page clearly explain what happened to the customer who missed out? The epic pairs the browser capture with a compact API example like this illustrative response.
 
 ```text
 POST /bookings {"seat":"A12"} → 409 {"reason":"sold_out"}
@@ -135,12 +166,14 @@ From the repository root on Linux with Python 3.10 or later, run these isolated 
 
 ```sh
 PYTHONPATH=tests python3 -m unittest -v \
+  test_epics.Interview.test_complete_conversation_is_enough \
+  test_acceptance_coverage.Coverage.test_partial_pass_does_not_ask_owner_or_repeat_work \
   test_conversation.Chat.test_socket_queue_dedup_bound_to_route_and_scope \
   test_epics.EpicTests.test_supervisor_review_test_epic_then_repeat_scan \
   test_investigate.Investigation.test_scan_diagnoses_once_then_only_trusted_evidence_completes \
   test_epics.EpicTests.test_real_board_preserves_tester_and_reconciles_lost_response
 ```
 
-Look for four passing tests. They check [duplicate queue requests](../tests/test_conversation.py), [one review request across repeated scans](../tests/test_epics.py), [a missing observation that later arrives](../tests/test_investigate.py) and [a lost Jira response](../tests/test_epics.py). For the complete isolated suite, run `python3 verify.py`.
+Look for six passing tests. The first two show how [an answer authorizes only its verified interpretation](../tests/test_epics.py) and why [partial proof stays with automation](../tests/test_acceptance_coverage.py). The rest check [duplicate queue requests](../tests/test_conversation.py), [one review request across repeated scans](../tests/test_epics.py), [a missing observation that later arrives](../tests/test_investigate.py) and [a lost Jira response](../tests/test_epics.py). For the complete isolated suite, run `python3 verify.py`.
 
 [Back to the README](../README.md) · [Engine contract](../DELIVERY.md) · [Live setup](../delivery-service.md) · [Worker isolation](../command-worker.md)

@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1210" width="1000" height="1210" role="img" aria-labelledby="title desc">
-  <title id="title">AI Squad V2 delivery workflow</title>
-  <desc id="desc">An owner clarifies the goal. A project operator enrolls Jira tasks. One scheduler checks receipts and permissions. A passing assessment goes straight to evidence checks. A change goes through repair, independent review, CI, protected integration and independent testing. Missing proof triggers one investigation. Verified children with a demonstration lead to one human review on the epic. Production requires separate permission.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1470" width="1000" height="1470" role="img" aria-labelledby="title desc">
+  <title id="title">AI Squad V2 · Specification-driven development with a human in the loop</title>
+  <desc id="desc">The owner decides how to handle two simultaneous requests for the last seat. Before work starts, the squad turns that answer into a testable specification. The dispatcher assesses the current build against it. A defect goes through repair, independent review, CI, protected integration and independent testing. Both paths require proof of one confirmation, one conflict and one saved booking. Missing proof stays with the squad. Changed requirements return to the owner. After all tasks pass, the owner reviews the demonstrated outcome once on the Jira epic. Deployment requires separate authorization.</desc>
   <defs>
     <style>
       text { font-family: "Helvetica Neue", Arial, "Liberation Sans", sans-serif; fill: #162c43 }
@@ -8,6 +8,9 @@
       .sub { font-size: 19px; fill: #3c536b }
       .tag { font-size: 16px; font-weight: 700; letter-spacing: 1.6px }
       .edge { font-size: 17px; fill: #425b76; font-weight: 600 }
+      .human { fill: #7031a3 }
+      .owner { fill: #f5ebff; stroke: #bb98dc; stroke-width: 2 }
+      .spec { fill: #e8efff; stroke: #a6baee; stroke-width: 2 }
       .blue { fill: #294dc0 }
       .green { fill: #006a57 }
       .gold { fill: #904419 }
@@ -21,27 +24,34 @@
     <marker id="pass" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path fill="#087e69" d="M1 1 9 5 1 9Z"/></marker>
     <marker id="back" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path fill="#b4531b" d="M1 1 9 5 1 9Z"/></marker>
   </defs>
-  <rect width="1000" height="1210" rx="24" fill="#f3f6fb"/>
+  <rect width="1000" height="1470" rx="24" fill="#f3f6fb"/>
   <path fill="#365ad0" d="M36 24h10v20H36zm15 5h10v15H51zm15-10h10v25H66z"/>
   <text x="90" y="41" class="tag blue">AI SQUAD V2</text>
-  <text x="964" y="41" class="tag" text-anchor="end">ONE EPIC  /  MANY SCANS</text>
+  <text x="964" y="41" class="tag" text-anchor="end">EXAMPLE   /   THE LAST SEAT</text>
 
-  <!-- Planning and the two ways into a scan -->
-  <rect class="card" x="34" y="68" width="396" height="112" rx="16"/>
-  <path class="icon" d="M64 94h28v21H78l-9 7v-7h-5z M71 101h14m-14 7h8"/>
-  <text class="title" x="109" y="113">Owner + chat</text>
-  <text class="sub" x="62" y="151">Agree on the expected behavior.</text>
-  <path class="line" d="M430 124H567"/>
-  <text class="edge" x="500" y="108" text-anchor="middle">New scope</text>
-  <rect class="card" x="570" y="68" width="396" height="112" rx="16"/>
-  <path class="icon" d="M599 96h7v7h-7z M599 111h7v7h-7z M613 99h14m-14 15h14"/>
-  <text class="title" x="644" y="113">Jira epic + tasks</text>
-  <text class="sub" x="598" y="151">Link children. Define proof for each.</text>
-  <path class="line" stroke-dasharray="5 5" d="M80 180v69"/>
-  <text class="edge" x="99" y="220">Optional priority for enrolled work</text>
-  <path class="line" d="M616 180v69"/>
-  <text class="edge" x="635" y="220">Enroll with permission</text>
+  <!-- The owner chooses behavior. The squad translates it into observable criteria. -->
+  <rect class="owner" x="34" y="68" width="402" height="166" rx="16"/>
+  <text class="tag human" x="60" y="102">HUMAN IN THE LOOP</text>
+  <text class="title" x="60" y="141">Owner sets the outcome</text>
+  <text class="sub" x="60" y="177">“Give one person the last seat.</text>
+  <text class="sub" x="60" y="205">Show the other person ‘Sold out’.”</text>
+  <path class="line" d="M436 151h62"/>
+  <rect class="spec" x="501" y="68" width="465" height="166" rx="16"/>
+  <text class="tag blue" x="527" y="102">SDD  /  SPECIFICATION FIRST</text>
+  <text class="title" x="527" y="141">Squad defines the test first</text>
+  <text class="sub" x="527" y="177">Send two requests for one seat at once.</text>
+  <text class="sub" x="527" y="205">Expect one success and one conflict.</text>
+  <path class="line" d="M733 234v48"/>
+  <path class="line return" d="M235 285v-48"/>
+  <text class="edge gold" x="251" y="266">New decision needed? Ask the owner.</text>
+  <rect class="card" x="34" y="285" width="932" height="94" rx="16"/>
+  <path class="icon" d="M65 320h7v7h-7z M65 335h7v7h-7z M79 323h14m-14 15h14"/>
+  <text class="title" x="109" y="340">Jira epic + tasks</text>
+  <text class="sub" x="465" y="323">Link each task to its required proof.</text>
+  <text class="sub" x="465" y="352">Enroll the work with permission.</text>
+  <path class="line" d="M500 379v40"/>
 
+  <g transform="translate(0 170)">
   <!-- The supervisor owns the process, even when the chat is closed. -->
   <rect x="34" y="252" width="932" height="112" rx="16" fill="#152f4b"/>
   <path class="icon" style="stroke:#8ee8d8;stroke-width:3" d="M67 306a17 17 0 0 1 32-6m0-10v11H88m11 9a17 17 0 0 1-32 6m0 10v-11h11"/>
@@ -52,7 +62,7 @@
   <text x="465" y="330" class="sub" style="fill:#fff">Reserve eligible work before dispatch.</text>
   <path class="line" d="M500 364v51"/>
   <rect x="222" y="418" width="556" height="76" rx="38" fill="#e3ebff" stroke="#a6baee" stroke-width="2"/>
-  <text class="title blue" text-anchor="middle" x="500" y="464">Does the assessment pass?</text>
+  <text class="title blue" text-anchor="middle" x="500" y="464">Does the build meet the spec?</text>
 
   <!-- A passing assessment skips the entire change path. -->
   <path class="line ok" d="M222 456H106Q86 456 86 476V923Q86 943 106 943H191"/>
@@ -63,7 +73,7 @@
     <text x="86" y="710" class="green">change</text>
   </g>
   <path class="line" d="M287 494v88"/>
-  <text class="edge" x="303" y="531">No</text>
+  <text class="edge" x="303" y="531">Defect</text>
 
   <!-- Protected change path -->
   <rect class="card" x="194" y="585" width="344" height="106" rx="16"/>
@@ -83,13 +93,13 @@
   <path class="line" d="M622 806h-81"/>
   <rect class="card" x="194" y="753" width="344" height="106" rx="16"/>
   <text class="title" x="218" y="795">Independent test</text>
-  <text class="sub" x="218" y="827">Run against that frozen build.</text>
+  <text class="sub" x="218" y="827">Check the same booking rule.</text>
   <path class="line" d="M366 859v43"/>
   <text class="edge" x="382" y="889">Pass</text>
 
   <!-- Proof can arrive from a trusted verifier on a later scan. -->
   <rect x="194" y="905" width="344" height="76" rx="38" fill="#e3ebff" stroke="#a6baee" stroke-width="2"/>
-  <text class="title blue" x="366" y="951" text-anchor="middle">All proof present?</text>
+  <text class="title blue" x="366" y="951" text-anchor="middle">All criteria proven?</text>
   <path class="line return" d="M538 943h81"/>
   <text class="edge gold" x="580" y="929" text-anchor="middle">No</text>
   <rect x="622" y="890" width="344" height="121" rx="16" fill="#fff2df" stroke="#eab979" stroke-width="1.8"/>
@@ -98,13 +108,19 @@
   <text class="sub" x="646" y="986">proof on later scans.</text>
   <path class="line ok" d="M366 981v65"/>
   <text class="edge green" x="382" y="1021">Yes</text>
-  <rect x="34" y="1049" width="404" height="105" rx="16" fill="#d9f4eb" stroke="#87cbbc" stroke-width="2"/>
-  <text class="title green" x="60" y="1090">Verify the child</text>
-  <text class="sub" x="60" y="1123">Record technical completion in Jira.</text>
-  <path class="line ok" d="M438 1102h153"/>
-  <text class="edge green" x="516" y="1086" text-anchor="middle">All verified</text>
-  <rect x="594" y="1049" width="372" height="105" rx="16" fill="#d9f4eb" stroke="#87cbbc" stroke-width="2"/>
-  <text class="title green" x="617" y="1090">One epic review</text>
-  <text class="sub" x="617" y="1123">Show the owner the result.</text>
-  <text class="edge" x="500" y="1190" text-anchor="middle">Internal epics skip owner review. Spending and deployment require separate permission.</text>
+  <rect x="34" y="1049" width="404" height="145" rx="16" fill="#d9f4eb" stroke="#87cbbc" stroke-width="2"/>
+  <text class="tag green" x="60" y="1082">TECHNICAL COMPLETION</text>
+  <text class="title" x="60" y="1120">Squad verifies each task</text>
+  <text class="sub" x="60" y="1151">One saved booking. One conflict.</text>
+  <text class="sub" x="60" y="1177">No owner vote on individual tasks.</text>
+  <path class="line ok" d="M438 1120h131"/>
+  <text class="edge green" x="504" y="1103" text-anchor="middle">All pass</text>
+  <rect class="owner" x="572" y="1049" width="394" height="145" rx="16"/>
+  <text class="tag human" x="598" y="1082">HUMAN IN THE LOOP</text>
+  <text class="title" x="598" y="1120">Owner reviews one epic</text>
+  <text class="sub" x="598" y="1151">Check the API result and the</text>
+  <text class="sub" x="598" y="1177">“Sold out” screenshot together.</text>
+  <text class="edge" x="500" y="1237" text-anchor="middle">Internal epics skip the owner review. A change in proof invalidates a pending review.</text>
+  <text class="edge" x="500" y="1270" text-anchor="middle">Spending, live switches and deployment each require separate permission.</text>
+  </g>
 </svg>

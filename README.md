@@ -1,17 +1,15 @@
 # AI Squad V2
 
-AI Squad V2 turns a conversation into a set of verifiable tasks. One scheduler coordinates
-work across projects. It can verify an existing implementation, send a defect
-through review and testing, or stop one task while unrelated work continues.
+What should happen when two customers try to book the last seat? The owner decides the outcome. AI Squad V2 turns that decision into checks, coordinates the work across projects and brings the result back to the owner on one Jira epic.
 
-**[Read the workflow guide](docs/workflow.md)** · [Open the full-size diagram](docs/workflow.svg) · [Run four workflow tests](docs/workflow.md#try-it-locally)
+- **Specification-driven development (SDD)** sets the test before anyone edits code. The same criteria guide the initial assessment, any repair and the final verification.
+- **Human in the loop (HITL)** gives the owner the product decisions. The squad asks about unresolved choices, handles technical failures and shows the owner the combined result for acceptance.
 
-[![AI Squad V2 workflow. Enroll an epic, assess each task, change code only when necessary, verify the evidence and request one owner review.](docs/workflow.svg)](docs/workflow.md)
+**[Follow one decision from conversation to evidence](docs/workflow.md)** · [Full-size diagram](docs/workflow.svg) · [Run six workflow tests](docs/workflow.md#try-it-locally)
 
-The diagram shows the opt-in [delivery supervisor](delivery-service.md) with protected
-integration and Jira epics enabled. A chat request can prioritize an enrolled ticket.
-The scheduler checks permission and records each operation. Only the owner can accept
-the demonstrated result. [Planning and epic review](skills/squad-it/workflow.md) · [Supervisor setup](delivery-service.md#interviews-and-epics)
+[![The owner defines the outcome. The squad turns it into testable criteria, checks the current build, repairs defects and verifies each task. The owner reviews the combined result once on the Jira epic.](docs/workflow.svg)](docs/workflow.md)
+
+The diagram shows the opt-in [delivery supervisor](delivery-service.md) with protected integration and Jira epics enabled. Purple marks owner decisions. Blue shows where the squad defines and checks the specification. [Planning and epic review](skills/squad-it/workflow.md) · [Supervisor setup](delivery-service.md#interviews-and-epics)
 
 ## Try the isolated pilot
 
