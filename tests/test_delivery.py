@@ -445,11 +445,23 @@ class DeliveryTests(unittest.TestCase):
         self.worker.closed_ack = lambda j, r: (j, r) == original
         self.until("acceptance")
         self.ledger = DeliveryLedger(self.root, "demo", existing=True)
-        self.scan()
+        report = self.scan()
+        from ai_squad.v2.delivery_service import _pending
+        self.assertEqual(_pending(self.ledger.pending(), ()), {"issue"})
+        self.assertEqual(_pending(self.ledger.pending(), report["excluded_repairs"]), set())
+        self.assertEqual(_pending([dict(original[0], id="other")], report["excluded_repairs"]), {"issue"})
         self.assertIn(original, self.ledger.rows())
         repairs = [j for j in self.worker.calls if j["action"] == "repair"]
         self.assertEqual(len(repairs), 2)
         self.assertNotEqual(repairs[0]["packet"]["binding"], repairs[1]["packet"]["binding"])
+
+    def test_lost_pin_after_provision_cannot_publish_discarded_tree(self):
+        self.prepare_local()
+        self.scan()
+        self.assertEqual(self.worker.calls[-1]["action"], "provision")
+        self.config.pop("local_rework")
+        self.assertEqual(self.scan()["outcomes"]["issue"]["next_action"], "reconcile local rework")
+        self.assertEqual(len([j for j in self.worker.calls if j["action"] == "repair"]), 1)
 
     def test_rework_never_replays_after_pin_or_hold_change(self):
         self.prepare_local()

@@ -516,6 +516,12 @@ def _inventory(state, binding):
     return keys
 
 
+def _pending(jobs, excluded):
+    # Only exact first attempts reconciled by this scan can be left out.
+    return {job["outcome"] for job in jobs if job["action"] in delivery._ACTIONS
+            and not (job["action"] == "repair" and job["id"] in excluded)}
+
+
 def propose(state, binding, observed_at):
     """Compute initial decisions at a fixed observation time. Never export these as predecessor evidence."""
     require(type(observed_at) is int and observed_at >= 0, "invalid observation time")
@@ -589,8 +595,7 @@ def propose(state, binding, observed_at):
         items[key]["decision"]["result"] = digest(preview.report["outcomes"][key]["last_result"])
     if tracker.epics:
         from .epic_jira import Board
-        pending = {j["outcome"] for j, r in rows if j["action"] in delivery._ACTIONS
-                   and not delivery._terminal(r)}
+        pending = _pending((j for j, r in rows if not delivery._terminal(r)), preview.excluded_repairs)
         for epic, plan in tracker.epics.items():
             board = Board(tracker, folder / "epic-journal", lambda: False, preview=True)
             initial = board.fields(epic, plan["id"])
@@ -957,7 +962,7 @@ def _scan(registry, document, project, slots):
             recovery_errors += 1
         report = scan_once(engine, ledger, observed, worker, checks, time.time)
         if tracker.epics and hasattr(checks, "admitted"):
-            pending = {job["outcome"] for job in ledger.pending() if job["action"] in delivery._ACTIONS}
+            pending = _pending(ledger.pending(), report.get("excluded_repairs", ()))
             from .epic_jira import Board
 
             def current(key, view):

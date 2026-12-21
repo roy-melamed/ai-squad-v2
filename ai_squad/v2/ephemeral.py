@@ -283,7 +283,7 @@ class EphemeralWorker:
 
     def closed_ack(self, job, receipt):
         """An expired deadline alone can never release a received reservation."""
-        with _database(self.path) as db:
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
             row = db.execute("""SELECT identity FROM requests JOIN leases ON requests.lease=leases.id
                 WHERE requests.id=? AND job=? AND step=1 AND claimed=1 AND live=0
                 AND lease=? AND binding=? AND ack=? AND terminal IS NULL

@@ -291,9 +291,13 @@ class _Cycle:
     def _rework(self, key):
         """Exclude a pinned local attempt. No invented terminal or retirement receipt."""
         pin = self.config.get("local_rework", {}).get(key)
+        rows = self._records({"id": key})
+        recorded = {ref for j, _ in rows if j["action"] in ("provision", "repair")
+                    for ref in j["packet"].get("references", []) if ref.startswith("local-rework/")}
+        if recorded and (not pin or recorded != {"local-rework/" + pin}):
+            raise ValueError("local rework authority changed")
         if not pin:
             return None
-        rows = self._records({"id": key})
         first = [(j, r) for j, r in rows if j["action"] == "repair" and j["packet"]["attempt"] == 1]
         if len(first) != 1:
             raise ValueError("no unique first repair")
@@ -1192,7 +1196,10 @@ def scan_once(config, ledger, tracker, worker, checks, clock):
             if not _authorized(checks, config, page):
                 report["errors"].append("project authorization or writer verification missing")
                 return report
-            _Cycle(config, ledger, tracker, worker, checks, now, report).run(outcomes)
+            cycle = _Cycle(config, ledger, tracker, worker, checks, now, report)
+            cycle.run(outcomes)
+            if cycle.excluded_repairs:
+                report["excluded_repairs"] = sorted(cycle.excluded_repairs)
     except (OSError, ValueError, TypeError, KeyError):
         report["errors"].append("scan unavailable or already running")
     return report
