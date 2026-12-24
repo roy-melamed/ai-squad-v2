@@ -88,6 +88,7 @@ class FakeJira(Server):
     def __init__(self):
         super().__init__()
         self.issues, self.search_lag, self._id, self.dead_key = {}, [], 100, False
+        self.read_only, self.rights = False, {"BROWSE_PROJECTS", "EDIT_ISSUES", "ADD_COMMENTS", "EDIT_OWN_COMMENTS"}
 
     def _next(self):
         self._id += 1
@@ -127,6 +128,10 @@ class FakeJira(Server):
         path = unquote(parts.path).removeprefix("/rest/api/3/")
         data = json.loads(body) if body else {}
         ok = "application/json"
+        if self.read_only and request.command != "GET":  # a key without the scope, for any ticket, real or not
+            return 401, {"code": 401, "message": "Unauthorized; scope does not match"}, ok
+        if path == "mypermissions":
+            return 200, {"permissions": {n: {"havePermission": n in self.rights} for n in query["permissions"].split(",")}}, ok
         if path == "myself":
             return (401, {}, ok) if self.dead_key else (200, {"accountId": BOT}, ok)
         if path == "search/jql" and self.dead_key:  # Jira really answers this way: JRACLOUD-97088

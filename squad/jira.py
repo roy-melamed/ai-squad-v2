@@ -11,7 +11,7 @@ from urllib.parse import quote, urlencode
 
 from . import http
 from .config import Jira as Settings, secret
-from .errors import Rejected
+from .errors import Rejected, Unavailable
 
 
 @dataclass(frozen=True)
@@ -30,13 +30,45 @@ class Jira:
 
     def _call(self, method: str, path: str, body=None):
         pair = f"{self.s.email}:{secret(self.s.token_file)}".encode()
-        return http.call(method, self.s.url.rstrip("/") + "/rest/api/3/" + path,
-                         {"Authorization": "Basic " + base64.b64encode(pair).decode()}, body)
+        try:
+            return http.call(method, self.s.url.rstrip("/") + "/rest/api/3/" + path,
+                             {"Authorization": "Basic " + base64.b64encode(pair).decode()}, body)
+        except Unavailable as error:
+            if method != "GET" and error.status in (401, 403):
+                raise Unavailable(f"{error}. The Jira key probably can't write: a key with scopes needs write:jira-work, "
+                                  "and its account needs the right to edit and comment", error.status) from None
+            raise
 
     def sign_in(self) -> str:
         """Prove that our key works. Jira's search can't: with a dead key it just finds nothing."""
         self._me = self._call("GET", "myself")["accountId"]
         return self._me
+
+    def can_write(self, project: str) -> str:
+        """Prove that we may edit and comment in a project, without changing anything.
+
+        Raises if we may not, and returns what stays uncertain. Jira doesn't show a key's scopes, so
+        this sends two empty writes to a ticket that can't exist, number 0. A key without the scope
+        is turned away with a 401 before Jira looks for the ticket. Otherwise the ticket isn't found.
+        """
+        wanted, doubts = ("BROWSE_PROJECTS", "EDIT_ISSUES", "ADD_COMMENTS", "EDIT_OWN_COMMENTS"), []
+        try:
+            answer = self._call("GET", "mypermissions?" + urlencode({"projectKey": project, "permissions": ",".join(wanted)}))
+            missing = [name for name in wanted if not answer["permissions"].get(name, {}).get("havePermission")]
+            if missing:
+                raise Rejected(403, f"the squad's Jira account lacks {', '.join(missing)} in {project}")
+        except Unavailable as error:
+            if error.status not in (401, 403):
+                raise
+            doubts.append("Jira doesn't let this key see its account's permissions")
+        for method, path in (("PUT", f"issue/{project}-0"), ("POST", f"issue/{project}-0/comment")):
+            try:
+                self._call(method, path, {})
+                doubts.append(f"Jira accepted an empty {method} to a ticket that doesn't exist, so the key's scope is not proven")
+            except Rejected as error:
+                if error.status not in (400, 404):
+                    raise
+        return "; ".join(doubts)
 
     def labelled(self, projects) -> list[str]:
         """Keys of tickets that carry the ready label.

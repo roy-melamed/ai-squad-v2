@@ -8,6 +8,10 @@ class Unavailable(Exception):
     tickets out of review. Keeping the two apart is the most important rule in this service.
     """
 
+    def __init__(self, message: str = "", status: int = 0):
+        super().__init__(message)
+        self.status = status  # the HTTP answer, if there was one
+
 
 class Rejected(Exception):
     """The other side understood the request and said no (an HTTP 4xx)."""

@@ -11,6 +11,7 @@ import re
 import threading
 
 from ..config import secret
+from ..errors import Unavailable
 from . import Outcome, Result, Task
 
 ANSWER = {
@@ -36,6 +37,18 @@ class Claude:
         # "api": a key from the Claude Console, which is billed per use.
         self.variable = {"plan": "CLAUDE_CODE_OAUTH_TOKEN", "api": "ANTHROPIC_API_KEY"}[settings["pay_with"]]
         self.options = settings.get("docker_options", [])
+
+    def check_key(self) -> str:
+        try:
+            key = secret(self.key_file)
+        except (OSError, UnicodeDecodeError) as error:
+            raise Unavailable(f"can't read the key file {self.key_file}: {type(error).__name__}") from None
+        right, wrong = ("sk-ant-oat", "sk-ant-api") if self.variable == "CLAUDE_CODE_OAUTH_TOKEN" else ("sk-ant-api", "sk-ant-oat")
+        if not key or key.split() != [key]:
+            raise Unavailable(f"{self.key_file} must hold one key and nothing else")
+        if key.startswith(wrong):
+            raise Unavailable(f"{self.key_file} holds the other kind of key than pay_with says")
+        return "" if key.startswith(right) else f"{self.key_file} doesn't start with {right}, as such keys do today"
 
     def command(self, usd: float) -> list[str]:
         return ["claude", "-p", "--output-format", "stream-json", "--verbose",

@@ -35,7 +35,7 @@ Start with `engine.py`. It holds the whole flow and every decision about failure
 1. Copy `squad.example.toml` to `/etc/squad/squad.toml` and fill it in.
 2. Put each key in the file it names, readable only by the service's user.
 3. Build the agent's image: `docker build -t squad-claude -f ops/claude.Dockerfile ops`
-4. Try every connection. This only reads: `python3 -m squad check --config /etc/squad/squad.toml`
+4. Try every connection: `python3 -m squad check --config /etc/squad/squad.toml`. It changes nothing. `UNSURE` marks what it couldn't prove, and the agent's key is only looked at, not tried
 5. Do one round and stop: `python3 -m squad once --config /etc/squad/squad.toml`
 6. Keep it running with `ops/squad.service`.
 

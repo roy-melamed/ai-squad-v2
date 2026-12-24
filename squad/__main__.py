@@ -64,21 +64,25 @@ def health(engine: Engine, max_age: int) -> int:
 
 
 def check(engine: Engine) -> int:
-    """Try every connection by reading only. Starts no agent and changes nothing."""
+    """Try every connection. Starts no agent and changes nothing."""
     config, bad = engine.config, 0
     docker = engine.sandbox._docker
     looks = {"Docker": lambda: docker("version", must=True), "Jira sign-in": engine.jira.sign_in,
              "Jira search": lambda: engine.jira.labelled(config.projects)}
+    doubts = {f"Jira writing {project}": lambda p=project: engine.jira.can_write(p) for project in config.projects}
     for name in config.builders:
-        image = getattr(engine.agents[name], "image", None)
-        if image:
+        agent = engine.agents[name]
+        if image := getattr(agent, "image", None):
             looks[f"image {image}"] = lambda i=image: docker("image", "inspect", i, must=True)
+        if look := getattr(agent, "check_key", None):
+            doubts[f"{name}'s key file (its form only, the key is not tried)"] = look
     for project in config.projects.values():
         looks[f"GitHub {project.repo}"] = lambda p=project: engine._repo(p).fetch()
-    for name, look in looks.items():
+    for name, look in (looks | doubts).items():
         try:
-            look()
-            print(f"ok      {name}")
+            answer = look()
+            doubt = answer if name in doubts else ""  # the other looks answer with what they found
+            print(f"UNSURE  {name}: {doubt}" if doubt else f"ok      {name}")
         except (Unavailable, Rejected, OSError) as error:
             bad += 1
             print(f"FAILED  {name}: {error}")
