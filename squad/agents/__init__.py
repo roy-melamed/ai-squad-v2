@@ -48,6 +48,9 @@ class Agent(Protocol):
 
     def run(self, task: Task, cancel: threading.Event) -> Result: ...
 
+    # Optional: check_key() -> str looks at the agent's key file without using it. It raises
+    # Unavailable if the key can't work, and returns what stays uncertain.
+
 
 def connect(name: str, settings: dict, docker) -> Agent:
     from .claude import Claude

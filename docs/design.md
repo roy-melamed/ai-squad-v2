@@ -52,6 +52,7 @@ labelled in Jira -> build -> test -> publish -> review -> merged or closed
 | Crash or restart | Continues from the database, and removes the container it left behind |
 | Something else stops a container | Not counted as a failed test. Waits and runs it again |
 | Jira or GitHub unreachable | Waits 1, 2, 4 and up to 30 minutes. Alerts after 5 failures |
+| Jira key that can only read | `squad check` finds it by sending empty writes to ticket number 0, which can't exist. During work, the log shows Jira's answer |
 | Dead Jira key | Noticed by a sign-in check, because Jira's search answers a dead key with an empty list |
 | The service itself stops | `squad health` fails, for a check that runs outside the service |
 

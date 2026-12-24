@@ -6,7 +6,8 @@ workers = 1                    # tickets worked on at the same time; keep 1 on a
 
 [jira]
 url = "https://your-site.atlassian.net"
-# A key with scopes needs this address instead, and your own site's address beside it:
+# A key with scopes needs read:jira-user, read:jira-work and write:jira-work.
+# It works only at this address, with your own site's address beside it:
 # url = "https://api.atlassian.com/ex/jira/your-cloud-id"
 # site = "https://your-site.atlassian.net"
 email = "agents@example.com"   # the squad's own Jira account

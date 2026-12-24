@@ -31,13 +31,14 @@ def call(method: str, url: str, headers: dict, body=None, timeout: float = 30, r
             text = response.read()
         return json.loads(text) if text and read else None
     except urllib.error.HTTPError as error:
+        try:
+            detail = " ".join(error.read(500).decode("utf-8", "replace").split()) if read else ""
+        except (OSError, http.client.HTTPException):
+            detail = ""
         # 401, 403 and 429 are about our key or our speed, never about the ticket. A 3xx is a moved address.
         if error.code < 400 or error.code >= 500 or error.code in (401, 403, 408, 429):
-            raise Unavailable(f"{where} answered {error.code}") from None
-        try:
-            detail = error.read(500).decode("utf-8", "replace")
-        except (OSError, http.client.HTTPException):
-            detail = "no explanation"
+            raise Unavailable(f"{where} answered {error.code}" + (f": {detail[:300]}" if detail else ""), error.code) from None
+        detail = detail or "no explanation"
         raise Rejected(error.code, f"{where}: {detail}") from None
     except (OSError, ValueError, http.client.HTTPException) as error:  # network trouble, cut short, or not JSON
         raise Unavailable(f"{where} failed: {error}") from None
