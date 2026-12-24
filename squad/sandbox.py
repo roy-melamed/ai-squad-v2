@@ -4,6 +4,9 @@ Three kinds, each with less trust than the last:
   prepare  network on,  runs the project's setup on code already in the base branch
   agent    network on,  file tools only, holds the agent's own key and nothing else
   test     network off, runs the agent's code, holds no keys at all
+
+Every name starts with a mark made from this squad's data folder. A restarted squad
+finds its own leftovers by name, and never touches those of another squad on the server.
 """
 
 import contextlib
@@ -19,8 +22,9 @@ from pathlib import Path
 from .config import Project
 from .errors import Stopping, Unavailable
 
-# Docker itself exits with 125 when a container can't start, so the tests may not use that number.
-TEST = 'mkdir -p /work && cd /work && tar -xf - || exit 125; sh -c "$SQUAD_CMD"; code=$?; [ $code = 125 ] && code=1; exit $code'
+# Docker itself exits with 125 when a container can't start, and with 128 or more when something
+# outside kills it. The tests may not use those numbers, so that neither passes for a failed test.
+TEST = 'mkdir -p /work && cd /work && tar -xf - || exit 125; sh -c "$SQUAD_CMD"; code=$?; [ $code = 125 ] || [ $code -ge 128 ] && code=1; exit $code'
 KEEP_OUTPUT = 2_000_000  # bytes
 KEEP_IMAGES = 3
 # After setup, remove the project's files and keep only what setup added, such as
@@ -37,9 +41,13 @@ class Exit:
 
 
 class Docker:
-    def __init__(self, stop: threading.Event, memory: str = "4g"):
+    def __init__(self, stop: threading.Event, data: Path, memory: str = "4g"):
         self.stop, self.memory = stop, memory
+        self.mark = "squad-" + hashlib.sha256(str(data.resolve()).encode()).hexdigest()[:8]
         self._one_at_a_time = threading.Lock()
+
+    def name(self, kind: str, what: str) -> str:
+        return f"{self.mark}-{kind}-{what}".lower()
 
     def run(self, name: str, options: list[str], command: list[str], seconds: float,
             stdin=subprocess.DEVNULL, env: dict | None = None, cancel: threading.Event | None = None) -> Exit:
@@ -107,7 +115,7 @@ class Docker:
     def prepare(self, project: Project, base_sha: str, files: Path, cancel=None) -> str:
         """An image with the project's dependencies installed, reused for the same base commit."""
         recipe = hashlib.sha256(f"{project.image}\n{project.setup}".encode()).hexdigest()[:8]
-        name = f"squad-env-{project.key.lower()}"
+        name = self.name("env", project.key)
         image = f"{name}:{base_sha[:12]}-{recipe}"
         if self._docker("images", "-q", image).strip():
             return image
@@ -121,7 +129,8 @@ class Docker:
                         {"SQUAD_CMD": project.setup}, cancel)
         try:
             if done.code or done.timed_out:  # a package site may be down, so this proves nothing yet
-                raise Unavailable(f"the project's setup command failed: {done.output.strip()[-300:]}")
+                raise Unavailable(f"the project's setup command failed "
+                                  f"({'too slow' if done.timed_out else f'exit code {done.code}'}): {done.output.strip()[-300:]}")
             self._docker("commit", name, image, must=True)
         finally:
             self._docker("rm", "-f", name)
@@ -132,10 +141,13 @@ class Docker:
     def test(self, image: str, project: Project, files: Path, name: str, seconds: float, cancel=None) -> Exit:
         """Run the project's tests on exactly these files, with no network and no keys."""
         with _tar(files) as data:
-            return self.run(f"squad-test-{name}".lower(),
+            done = self.run(self.name("test", name),
                             ["-i", "--rm", "--network", "none", "--cap-drop", "ALL", "-e", "SQUAD_CMD"],
                             [image, "sh", "-c", TEST], seconds, data,
                             {"SQUAD_CMD": project.test}, cancel)
+        if done.code >= 128 and not done.timed_out:
+            raise Unavailable(f"something outside the squad stopped the tests (exit code {done.code})")
+        return done
 
 
 def _tar(folder: Path):

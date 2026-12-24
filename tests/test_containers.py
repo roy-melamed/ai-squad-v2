@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from squad.agents import Outcome, Task
@@ -30,18 +31,28 @@ def ready() -> bool:
         ["docker", "image", "inspect", *IMAGES], capture_output=True).returncode
 
 
+def images(docker) -> list[str]:
+    return docker._docker("images", "--filter", f"reference={docker.mark}-*", "--format", "{{.Repository}}:{{.Tag}}").split()
+
+
+def remove_images(docker) -> None:
+    for image in images(docker):
+        docker._docker("rmi", image)
+
+
 @unittest.skipUnless(ready(), "needs Docker and its images")
 class Containers(Case):
     def setUp(self):
         super().setUp()
-        self.docker = Docker(threading.Event())
-        self.name = "t" + uuid.uuid4().hex[:8]  # test groups run side by side
-        self.project = Project(self.name, "roy/demo", "python:3.12-slim", "python3 -m unittest -q")
-        self.addCleanup(self._remove_images)
+        self.docker = self.squad("data")
+        # Every test uses the same names on purpose: the groups run side by side, like squads on one server.
+        self.project = Project("DEMO", "roy/demo", "python:3.12-slim", "python3 -m unittest -q")
+        self.name = "DEMO-1"
 
-    def _remove_images(self):
-        for image in self.docker._docker("images", f"squad-env-{self.name}", "--format", "{{.Repository}}:{{.Tag}}").split():
-            self.docker._docker("rmi", image)
+    def squad(self, folder):
+        docker = Docker(threading.Event(), self.folder / folder)
+        self.addCleanup(remove_images, docker)
+        return docker
 
     def files(self, **files):
         folder = self.folder / uuid.uuid4().hex
@@ -92,8 +103,7 @@ class Tests(Containers):
         threading.Timer(3, self.docker.stop.set).start()
         with self.assertRaises(Stopping):
             self.check("sleep 60", self.files())
-        self.assertEqual(self.docker._docker("ps", "-aq", "--filter", f"name={self.name}").strip(), "")
-
+        self.assertEqual(self.docker._docker("ps", "-aq", "--filter", f"name={self.docker.mark}").strip(), "")
 
     def test_a_stop_at_any_moment_of_the_start(self):
         """The container may not exist yet when the stop arrives, so try many moments."""
@@ -105,7 +115,46 @@ class Tests(Containers):
             with self.assertRaises(Stopping):
                 self.docker.test(image, dataclasses.replace(self.project, test="sleep 60"), self.files(), self.name, 30)
             self.assertLess(time.monotonic() - started, 20)
-            self.assertEqual(self.docker._docker("ps", "-aq", "--filter", f"name=squad-test-{self.name}").strip(), "")
+            self.assertEqual(self.docker._docker("ps", "-aq", "--filter", f"name={self.docker.mark}").strip(), "")
+
+    def test_two_squads_on_one_server_leave_each_other_alone(self):
+        """Same project, same ticket number, different data folders."""
+        mine, other = self.squad("mine"), self.squad("other")
+        slow = dataclasses.replace(self.project, setup="sleep 2", test="sleep 3; echo finished")
+        with ThreadPoolExecutor(2) as pool:
+            def both(work):
+                first = pool.submit(work, mine)
+                time.sleep(1)
+                return first.result, pool.submit(work, other).result
+            built = [result() for result in both(lambda squad: squad.prepare(slow, "a" * 40, self.files()))]
+            for result in both(lambda squad: squad.test(built[squad is other], slow, self.files(), self.name, 30)):
+                self.assertEqual((result().code, result().output.strip()), (0, "finished"))
+        for sha in "bcde":  # enough new commits for the other squad to throw its oldest images away
+            other.prepare(self.project, sha * 40, self.files())
+        self.assertEqual(images(mine), [built[0]])
+
+    def test_a_restarted_squad_removes_its_own_leftover(self):
+        left = self.docker.name("test", self.name)
+        subprocess.run(["docker", "run", "-d", "--name", left, "python:3.12-slim", "sleep", "60"], check=True, capture_output=True)
+        self.addCleanup(self.docker._docker, "rm", "-f", left)
+        again = self.squad("data")
+        done = again.test("python:3.12-slim", dataclasses.replace(self.project, test="echo finished"), self.files(), self.name, 30)
+        self.assertEqual(done.output.strip(), "finished")
+        self.assertEqual(self.docker._docker("ps", "-aq", "--filter", f"name={left}").strip(), "")
+
+    def test_a_container_killed_from_outside_is_not_a_failed_test(self):
+        def kill():
+            name = self.docker.name("test", self.name)
+            while not self.docker._docker("ps", "-q", "--filter", f"name={name}").strip():
+                time.sleep(0.1)
+            self.docker._docker("kill", name)
+        threading.Thread(target=kill, daemon=True).start()
+        with self.assertRaisesRegex(Unavailable, "exit code 137"):
+            self.docker.test("python:3.12-slim", dataclasses.replace(self.project, test="sleep 20"), self.files(), self.name, 30)
+
+    def test_a_killed_program_is_a_failed_test(self):
+        done = self.check("python3 -c 'import os; os.kill(os.getpid(), 9)'", self.files())
+        self.assertEqual(done.code, 1, done.output)
 
 
 class RealClaudeCode(Containers):
@@ -124,10 +173,9 @@ class RealClaudeCode(Containers):
                  *[("Write", {"file_path": f"/work/{name}", "content": text}) for name, text in GOOD.items()],
                  ("StructuredOutput", {"status": "done", "summary": "Added sub.", "how_to_try": "Call sub(3, 2).", "delete": ["old.py"]})]
         model = FakeModel("work", calls)
-        project = dataclasses.replace(self.project, key="DEMO")
-        self.sandbox, self.name = self.docker, "demo"
+        self.sandbox = self.docker
         self.jira.label("DEMO-1")
-        engine = self.engine(self.claude(model), projects={"DEMO": project})
+        engine = self.engine(self.claude(model), projects={"DEMO": self.project})
         self.go(engine)
         self.assertEqual(self.row(engine)["state"], "review", self.row(engine)["reason"])
         changed = git(self.github.bare, "diff", "--name-status", "stage", "squad/DEMO-1").split()

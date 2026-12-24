@@ -20,7 +20,7 @@ from .store import Store
 
 
 def build(config, stop) -> Engine:
-    docker = Docker(stop)
+    docker = Docker(stop, config.data)
     agents = {name: connect(name, config.agents[name], docker) for name in config.builders}
     return Engine(config, Store(config.data / "squad.db"), Jira(config.jira), GitHub(config.github), docker, agents, stop)
 

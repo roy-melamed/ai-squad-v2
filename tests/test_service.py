@@ -3,13 +3,15 @@
 import signal
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
 
+from squad.sandbox import Docker
 from tests.fake_model import FakeModel
 from tests.fakes import ROY
-from tests.test_containers import ready
+from tests.test_containers import ready, remove_images
 from tests.test_engine import GOOD, Case
 
 SETTINGS = """
@@ -46,6 +48,7 @@ class Service(Case):
                  ("StructuredOutput", {"status": "done", "summary": "Added sub."})]
         self.model = FakeModel("hang", calls)
         self.addCleanup(self.model.close)
+        self.addCleanup(remove_images, Docker(threading.Event(), self.folder / "data"))
         self.settings = self.folder / "squad.toml"
         self.settings.write_text(SETTINGS.format(folder=self.folder, jira=self.jira.url, github=self.github.url,
                                                  model=self.model.url, roy=ROY))
