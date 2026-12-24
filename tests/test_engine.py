@@ -1,7 +1,9 @@
 """From a ticket nobody set up to a pull request, and through every failure on the way."""
 
 import dataclasses
+import io
 import json
+import logging
 import tempfile
 import threading
 import unittest
@@ -32,6 +34,7 @@ BAD = GOOD | {"sub.py": "def sub(a, b):\n    return a + b\n"}
 
 class Case(unittest.TestCase):
     def setUp(self):
+        self._listen()
         self.tmp = tempfile.TemporaryDirectory()
         self.folder = Path(self.tmp.name)
         self.addCleanup(self.tmp.cleanup)
@@ -48,6 +51,19 @@ class Case(unittest.TestCase):
             projects={"DEMO": Project("DEMO", "roy/demo", "unused", "python3 -m unittest -q")},
             agents={"one": {"key_file": str(self.folder / "agent.key")}, "two": {}}, builders=("one",))
         self.jira.add("DEMO-1", "Add subtraction", "We need sub(a, b).")
+
+    def _listen(self):
+        """Keep the squad's own log, so that a failed check can show what really happened."""
+        self.log = io.StringIO()
+        handler, squad = logging.StreamHandler(self.log), logging.getLogger("squad")
+        before = squad.level
+        squad.addHandler(handler)
+        squad.setLevel(logging.INFO)
+        self.addCleanup(squad.setLevel, before)
+        self.addCleanup(squad.removeHandler, handler)
+
+    def _formatMessage(self, msg, standard):
+        return f"{super()._formatMessage(msg, standard)}\n--- the squad's log ---\n{self.log.getvalue()[-3000:]}"
 
     def engine(self, *agents, **changes):
         config = dataclasses.replace(self.config, builders=tuple(a.name for a in agents), **changes)

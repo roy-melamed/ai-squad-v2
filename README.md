@@ -43,6 +43,8 @@ Start with `engine.py`. It holds the whole flow and every decision about failure
 
 The service's user needs access to Docker, which on most servers is as powerful as root. Give it an account of its own.
 
+Several squads can share a server if each has its own `data` folder. Containers and images are named after that folder, so stop the service before you move it.
+
 ## Labels
 
 | Label | Meaning |

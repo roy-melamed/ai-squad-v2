@@ -52,7 +52,7 @@ class Claude:
                    "-e", self.variable, "-e", "HOME=/tmp", "-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
                    *self.options, self.image]
         with prompt.open("rb") as stdin:
-            done = self.docker.run(f"squad-agent-{task.name}".lower(), options, self.command(task.usd), task.seconds,
+            done = self.docker.run(self.docker.name("agent", task.name), options, self.command(task.usd), task.seconds,
                                    stdin, {self.variable: secret(self.key_file)}, cancel)
         if done.timed_out:
             return Result(Outcome.TIMEOUT, f"Claude was still working after {task.seconds / 60:.0f} minutes")

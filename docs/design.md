@@ -49,7 +49,8 @@ labelled in Jira -> build -> test -> publish -> review -> merged or closed
 | Expired sign-in or no credit | Alerts once, tries again every 15 minutes, and continues once the key works |
 | Model refuses | Asks the next provider once, then a person, with the reason |
 | Agent stuck or looping | Stops at the time or cost limit, or when the same change comes back twice |
-| Crash or restart | Continues from the database |
+| Crash or restart | Continues from the database, and removes the container it left behind |
+| Something else stops a container | Not counted as a failed test. Waits and runs it again |
 | Jira or GitHub unreachable | Waits 1, 2, 4 and up to 30 minutes. Alerts after 5 failures |
 | Dead Jira key | Noticed by a sign-in check, because Jira's search answers a dead key with an empty list |
 | The service itself stops | `squad health` fails, for a check that runs outside the service |
