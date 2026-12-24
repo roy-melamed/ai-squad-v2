@@ -2,7 +2,7 @@
 
 Add a label to a Jira ticket and get a tested pull request.
 
-A small service watches Jira. When someone on your list adds the label `squad-ready`, a coding agent writes the change, the service runs the project's own tests in a sealed container, and a pull request opens for you to review. One Jira comment shows how it went. Nothing is set up per ticket.
+A small service watches Jira. When someone on your list adds the label `squad-ready`, a coding agent writes the change, the service runs the project's own tests in a sealed container, and a pull request opens for you to review. A Jira comment shows how it went. Nothing is set up per ticket.
 
 [How it works, and why](docs/design.md)
 
@@ -55,7 +55,7 @@ Several squads can share a server if each has its own `data` folder. Containers 
 | `squad-blocked` | It needs you. The comment says why |
 | `squad-done` | You merged the pull request |
 
-To continue a blocked ticket, answer in a comment or edit the ticket, then add `squad-ready` again. That starts a new round from the current `stage`. Adding it while the squad is working also asks for another round, after this one.
+To continue a blocked ticket, answer in a comment or edit the ticket, then add `squad-ready` again. That starts a new round from the current `stage`, with a comment of its own, so the question stays on the ticket. The next round gets the question together with your answer. The cost and time limits for one ticket count all its rounds. Adding it while the squad is working also asks for another round, after this one.
 
 ## Add another provider
 
