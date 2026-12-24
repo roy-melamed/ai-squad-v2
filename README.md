@@ -8,7 +8,7 @@ A small service watches Jira. When someone on your list adds the label `squad-re
 
 ## Try it without any account
 
-Needs Linux with Python 3.12 or newer and git. With Docker it also runs the real containers and the real Claude Code program. Jira, GitHub and the model are stand-ins, so it costs nothing.
+Needs Linux with git and Python 3.10 or newer (3.10 also needs the package `tomli`). With Docker it also runs the real containers and the real Claude Code program. Jira, GitHub and the model are stand-ins, so it costs nothing.
 
 ```sh
 docker build -t squad-claude -f ops/claude.Dockerfile ops   # optional

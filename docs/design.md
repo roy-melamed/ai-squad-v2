@@ -22,7 +22,7 @@ labelled in Jira -> build -> test -> publish -> review -> merged or closed
 
 ## Decisions worth explaining
 
-**Python, standard library only.** Ubuntu 24.04 already has Python 3.12, the earlier version was in Python too, and there is nothing to install or keep patched.
+**Python, standard library only.** Ubuntu 24.04 already has Python 3.12, the earlier version was in Python too, and there is nothing to install or keep patched. Only Python 3.10 needs one small package, to read the settings file.
 
 **The agent can't run anything.** Claude gets tools to read, search and edit files, and no shell or web. Ticket text comes from outside, so an agent that obeys a malicious ticket should have nothing to misuse. The price is that it can't run the tests while it works. The service runs them and sends the output back.
 

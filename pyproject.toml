@@ -6,10 +6,10 @@ build-backend = "setuptools.build_meta"
 name = "ai-squad-v2"
 version = "2.0.0"
 description = "Turns labelled Jira tickets into tested pull requests"
-requires-python = ">=3.12"
+requires-python = ">=3.10"
 readme = "README.md"
 license = {file = "LICENSE"}
-dependencies = []
+dependencies = ["tomli>=2; python_version < '3.11'"]
 
 [project.scripts]
 squad = "squad.__main__:main"
