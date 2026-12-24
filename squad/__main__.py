@@ -1,0 +1,109 @@
+"""Commands: run, once, status, health, check."""
+
+import argparse
+import logging
+import signal
+import sys
+import threading
+import time
+
+from . import http
+from .agents import connect
+from .config import load
+from .engine import Engine
+from .errors import Rejected, Unavailable
+from .github import GitHub
+from .jira import Jira
+from .report import when
+from .sandbox import Docker
+from .store import Store
+
+
+def build(config, stop) -> Engine:
+    docker = Docker(stop)
+    agents = {name: connect(name, config.agents[name], docker) for name in config.builders}
+    return Engine(config, Store(config.data / "squad.db"), Jira(config.jira), GitHub(config.github), docker, agents, stop)
+
+
+def run(engine: Engine) -> None:
+    """Look for work in one thread and do it in the others, until told to stop."""
+    def worker():
+        while not engine.stop.is_set():
+            try:
+                if engine.work():
+                    continue
+            except Exception:
+                logging.getLogger("squad").exception("worker fault")
+            engine.stop.wait(5)
+
+    threads = [threading.Thread(target=worker) for _ in range(engine.config.workers)]
+    for thread in threads:
+        thread.start()
+    while not engine.stop.is_set():
+        try:
+            engine.poll()
+        except Exception:
+            logging.getLogger("squad").exception("poll fault")
+        engine.stop.wait(engine.config.poll_seconds)
+    for thread in threads:
+        thread.join()
+
+
+def status(engine: Engine) -> None:
+    for t in engine.store.tickets():
+        spent = engine.store.spent(t)
+        waits = f"  waits until {when(t['wait_until'])}" if t["wait_until"] > time.time() else ""
+        print(f"{t['key']:<10} {t['state']:<8} ${spent['usd']:.2f}  {t['pr_url'] or t['reason'] or ''}{waits}")
+
+
+def health(engine: Engine, max_age: int) -> int:
+    """For an outside check: exit code 1 if the service has gone quiet."""
+    age = time.time() - (engine.store.note("last_poll") or 0)
+    print(f"last look {age:.0f} s ago")
+    return int(age > max_age)
+
+
+def check(engine: Engine) -> int:
+    """Try every connection by reading only. Starts no agent and changes nothing."""
+    config, bad = engine.config, 0
+    looks = {"Jira sign-in": engine.jira.sign_in, "Jira search": lambda: engine.jira.labelled(config.projects)}
+    for project in config.projects.values():
+        looks[f"GitHub {project.repo}"] = lambda p=project: engine._repo(p).fetch()
+    for name, look in looks.items():
+        try:
+            look()
+            print(f"ok      {name}")
+        except (Unavailable, Rejected, OSError) as error:
+            bad += 1
+            print(f"FAILED  {name}: {error}")
+    return int(bad > 0)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="squad", description="Turns labelled Jira tickets into tested pull requests.")
+    parser.add_argument("command", choices=["run", "once", "status", "health", "check"])
+    parser.add_argument("--config", default="squad.toml")
+    parser.add_argument("--max-age", type=int, default=600, help="for health: seconds without a look at Jira")
+    options = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    stop = threading.Event()
+    for name in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(name, lambda *_: stop.set())
+    engine = build(load(options.config), stop)
+    if options.command == "health":
+        return health(engine, options.max_age)
+    if options.command == "check":
+        return check(engine)
+    if options.command == "status":
+        status(engine)
+    elif options.command == "once":
+        engine.poll()
+        while not stop.is_set() and engine.work():
+            pass
+    else:
+        run(engine)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

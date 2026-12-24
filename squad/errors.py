@@ -1,0 +1,29 @@
+"""The five ways a step can end early. The engine decides what each one means."""
+
+
+class Unavailable(Exception):
+    """We could not find out. Says nothing about the ticket, so wait and look again.
+
+    The earlier version treated a failed read as a failed check and pulled finished
+    tickets out of review. Keeping the two apart is the most important rule in this service.
+    """
+
+
+class Rejected(Exception):
+    """The other side understood the request and said no (an HTTP 4xx)."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(f"HTTP {status}: {message}")
+        self.status = status
+
+
+class NeedsPerson(Exception):
+    """Only a person can move this ticket on. The message is shown in Jira."""
+
+
+class LostClaim(Exception):
+    """Another worker holds this ticket now. Stop without touching anything."""
+
+
+class Stopping(Exception):
+    """The service is shutting down. Hand the ticket back and leave."""

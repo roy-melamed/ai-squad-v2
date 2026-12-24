@@ -1,0 +1,58 @@
+"""What the service asks of any coding agent, whoever makes it.
+
+To add a provider, write one class with a name and a run() method that turns the
+provider's answer into a Result, and list it in connect(). The engine knows only
+the types in this file.
+"""
+
+import threading
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+from typing import Protocol
+
+
+class Outcome(Enum):
+    DONE = "done"            # files were changed as asked
+    QUESTION = "question"    # the ticket leaves something open; text holds the question
+    LIMIT = "limit"          # usage limit; retry_at says when it resets, if known
+    OUTAGE = "outage"        # the provider is down or overloaded
+    SIGN_IN = "sign-in"      # the key or plan sign-in no longer works, or there is no credit
+    REFUSED = "refused"      # the model declined the task
+    TIMEOUT = "timeout"      # stopped at the time limit
+    BUDGET = "budget"        # stopped at the cost limit
+    BROKEN = "broken"        # it ended without an answer we can use
+
+
+@dataclass(frozen=True)
+class Task:
+    name: str                # safe to use in a container name
+    prompt: str
+    folder: Path             # a plain copy of the project; changes are made in place
+    usd: float
+    seconds: float
+
+
+@dataclass(frozen=True)
+class Result:
+    outcome: Outcome
+    text: str = ""           # summary, question or error, depending on the outcome
+    how_to_try: str = ""
+    delete: tuple[str, ...] = field(default=())   # files the agent wants removed
+    cost_usd: float | None = None                 # None when the provider didn't say
+    retry_at: float | None = None
+
+
+class Agent(Protocol):
+    name: str
+
+    def run(self, task: Task, cancel: threading.Event) -> Result: ...
+
+
+def connect(name: str, settings: dict, docker) -> Agent:
+    from .claude import Claude
+    kinds = {"claude": Claude}
+    kind = settings.get("kind", name)
+    if kind not in kinds:
+        raise ValueError(f"no connector for {kind!r}; there is one for: {', '.join(kinds)}")
+    return kinds[kind](name, settings, docker)

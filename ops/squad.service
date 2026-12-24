@@ -1,0 +1,18 @@
+# /etc/systemd/system/squad.service
+[Unit]
+Description=AI squad
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+User=squad
+WorkingDirectory=/opt/ai-squad-v2
+ExecStart=/usr/bin/python3 -m squad run --config /etc/squad/squad.toml
+Restart=always
+RestartSec=10
+TimeoutStopSec=60
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

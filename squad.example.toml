@@ -1,0 +1,40 @@
+# Copy to squad.toml. Keys live in their own files, readable only by the service's user.
+data = "/var/lib/squad"        # database, git copies, work folders
+poll_seconds = 60
+workers = 1                    # tickets worked on at the same time; keep 1 on a 2-core server
+# alert_url = "https://..."    # receives {"text": "..."}; a Slack webhook works
+
+[jira]
+url = "https://your-site.atlassian.net"
+email = "agents@example.com"   # the squad's own Jira account
+token_file = "/etc/squad/jira.key"
+allowed = ["your-jira-account-id"]   # whose label starts work
+
+[github]
+app_id = 0                     # the publishing bot (a GitHub App)
+app_key_file = "/etc/squad/publisher.pem"
+
+[limits]
+usd_per_run = 2.0
+usd_per_ticket = 5.0
+usd_per_day = 20.0
+minutes_per_run = 20
+minutes_per_ticket = 60
+minutes_per_test = 15
+fix_rounds = 2
+
+[agents]
+builders = ["claude"]          # tried in this order
+
+[agents.claude]
+image = "squad-claude"         # built from ops/claude.Dockerfile
+model = "sonnet"
+pay_with = "plan"              # "plan" (claude setup-token) or "api" (a Console key)
+key_file = "/etc/squad/claude.key"
+
+[projects.DEMO]                # the Jira project key
+repo = "owner/name"
+base = "stage"
+image = "python:3.12-slim"
+setup = "pip install -r requirements.txt"
+test = "python3 -m unittest"
