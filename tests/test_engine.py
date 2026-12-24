@@ -76,10 +76,12 @@ class Case(unittest.TestCase):
             while engine.work():
                 pass
 
-    def report(self, key="DEMO-1"):
-        mine = [c for c in self.jira.issues[key]["comments"] if c["author"]["accountId"] == BOT]
-        self.assertEqual(len(mine), 1, "exactly one comment per ticket")
-        return plain(mine[0]["body"])
+    def report(self, key="DEMO-1", round=1):
+        mine = [plain(c["body"]) for c in self.jira.issues[key]["comments"] if c["author"]["accountId"] == BOT]
+        self.assertEqual([text.split("\n")[0] for text in mine],
+                         [f"AI squad report for {key}, round {n + 1}" for n in range(len(mine))], "exactly one comment per round")
+        self.assertLessEqual(round, len(mine))
+        return mine[round - 1]
 
     def row(self, engine, key="DEMO-1"):
         return engine.store.ticket(key)
@@ -193,10 +195,44 @@ class WhoMayStart(Case):
         self.jira.label("DEMO-1")
         self.clock.forward(1)
         self.go(engine)
+        self.assertNotIn("Integers only?", agent.tasks[0].prompt)
         self.assertIn("Yes, integers only", agent.tasks[1].prompt)
+        self.assertIn("Integers only?", agent.tasks[1].prompt, "an answer means little without its question")
         self.assertNotIn("AI squad report", agent.tasks[1].prompt)
         self.assertEqual([p["head"] for p in self.github.pulls], ["squad/DEMO-1-2"])
-        self.assertIn("Round 2", self.report())
+        self.assertIn("Integers only?", self.report(round=1), "the question stays on the ticket")
+        self.assertIn("Ready for your review", self.report(round=2))
+
+    def test_every_earlier_question_is_passed_on(self):
+        agent = ScriptedAgent("one", ends(Outcome.QUESTION, "Integers only?"), ends(Outcome.QUESTION, "Which file?"), writes(GOOD))
+        engine = self.engine(agent)
+        for answer in ("Yes", "sub.py"):
+            self.jira.label("DEMO-1")
+            self.go(engine)
+            self.jira.comment("DEMO-1", ROY, answer)
+            self.clock.forward(1)
+        self.jira.label("DEMO-1")
+        self.go(engine)
+        self.assertLess(agent.tasks[2].prompt.index("Integers only?"), agent.tasks[2].prompt.index("Which file?"))
+        self.assertIn("Which file?", self.report(round=2))
+        self.assertIn("Ready for your review", self.report(round=3))
+
+    def test_an_answer_that_quotes_the_report_reaches_the_agent(self):
+        agent = ScriptedAgent("one", ends(Outcome.QUESTION, "Integers only?"), writes(GOOD))
+        engine = self.engine(agent)
+        self.jira.label("DEMO-1")
+        self.go(engine)
+        self.jira.comment("DEMO-1", ROY, self.report() + "\nYes, integers only")
+        self.jira.label("DEMO-1")
+        self.clock.forward(1)
+        self.go(engine)
+        self.assertIn("Yes, integers only", agent.tasks[1].prompt)
+
+    def test_the_agent_leaves_test_results_to_the_service(self):
+        self.jira.label("DEMO-1")
+        agent = ScriptedAgent("one", writes(GOOD))
+        self.go(self.engine(agent))
+        self.assertIn("Leave out whether tests were run", agent.tasks[0].prompt)
 
 
 class AgentTrouble(Case):
@@ -277,6 +313,25 @@ class AgentTrouble(Case):
         self.go(engine)
         self.assertEqual([task.usd for task in agent.tasks], [2, 2, 1], "the last call gets only what is left")
         self.assertBlocked(engine, "limit for one ticket")
+
+    def test_the_limits_for_one_ticket_count_all_its_rounds(self):
+        def asks(task, cancel):
+            self.clock.forward(6 * 60)
+            return ends(Outcome.QUESTION, "And now?", cost=1.5)(task, cancel)
+        for limits, last in ((Limits(usd_per_run=2, usd_per_ticket=4), 1.0), (Limits(usd_per_run=2, usd_per_ticket=99, minutes_per_ticket=15), 2)):
+            with self.subTest(limits=limits):
+                self.tearDown()
+                self.doCleanups()
+                self.setUp()
+                agent = ScriptedAgent("one", asks)
+                engine = self.engine(agent, limits=limits)
+                for _ in range(5):
+                    self.go(engine)
+                    self.clock.forward(1)
+                    self.jira.label("DEMO-1")
+                self.assertEqual((len(agent.tasks), agent.tasks[2].usd), (3, last))
+                self.assertIn("$4.50 at list prices, 18 min of agent time, 3 run(s)", self.report(round=3))
+                self.assertIn("limit for one ticket, all rounds together", self.report(round=4))
 
     def test_the_daily_cost_limit_pauses_everything(self):
         self.jira.add("DEMO-2", "Second", "text")

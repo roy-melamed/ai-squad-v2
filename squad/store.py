@@ -3,7 +3,7 @@
 tickets  one row per Jira ticket: which step is next, and what is known so far
 runs     one row per agent call, written BEFORE the call, so spend is never lost
 actions  one row per outside write, also written first (see Engine.once)
-notes    small facts: paused agents, last heartbeat, which alerts were sent
+notes    small facts: paused agents, questions an agent asked, last heartbeat, which alerts were sent
 """
 
 import json
@@ -65,7 +65,7 @@ class Store:
         """Add a ticket, or start it again if its last round is over. Safe to repeat."""
         fresh = ("base_sha=NULL, commit_sha=NULL, trees='[]', feedback=NULL, fixes=0, refused='{}', "
                  "summary=NULL, how_to_try=NULL, tests=NULL, files=NULL, pr_url=NULL, pr_number=NULL, "
-                 "reason=NULL, misses=0, wait_until=0, claim=NULL, claim_until=0, untold=1")
+                 "reason=NULL, misses=0, wait_until=0, claim=NULL, claim_until=0, untold=1, comment_id=NULL")
         return bool(self._run(
             "INSERT INTO tickets (key, project, round, state, title, body, created) VALUES (?,?,1,'build',?,?,?) "
             f"ON CONFLICT(key) DO UPDATE SET round=round+1, state='build', title=excluded.title, "
@@ -119,13 +119,16 @@ class Store:
                          ticket["key"], ticket["round"], outcome)[0]["n"]
 
     def spent(self, ticket) -> dict:
-        """An unknown cost counts as the most that call was allowed to spend. Time lost to the provider is free."""
+        """All rounds of the ticket together, except for vanished, which is about this round.
+
+        An unknown cost counts as the most that call was allowed to spend. Time lost to the provider is free.
+        """
         row = self._run(
             "SELECT COALESCE(SUM(COALESCE(cost_usd, cap_usd)),0) usd, "
             " COALESCE(SUM(CASE WHEN outcome IN ('limit','outage','sign-in','not started') THEN 0 "
             "  ELSE COALESCE(ended,started)-started END),0)/60 minutes, COUNT(*) runs, "
-            " COALESCE(SUM(ended IS NULL),0) vanished, COALESCE(SUM(cost_usd IS NULL),0) unknown "
-            "FROM runs WHERE key=? AND round=?", ticket["key"], ticket["round"])[0]
+            " COALESCE(SUM(ended IS NULL AND round=?),0) vanished, COALESCE(SUM(cost_usd IS NULL),0) unknown "
+            "FROM runs WHERE key=?", ticket["round"], ticket["key"])[0]
         return dict(row)
 
     # Outside writes

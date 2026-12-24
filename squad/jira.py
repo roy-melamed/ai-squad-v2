@@ -1,4 +1,4 @@
-"""Jira Cloud: find labelled tickets, read them, keep one comment up to date.
+"""Jira Cloud: find labelled tickets, read them, keep one comment for each round up to date.
 
 The service changes labels and its own comment. It never moves a ticket to
 another status, so it can't pull anything out of someone's review.
@@ -98,7 +98,7 @@ class Jira:
         said = [plain(c["body"]) for c in reversed(comments)
                 if _who(c.get("author")) in self.s.allowed
                 and _who(c.get("updateAuthor") or c.get("author")) in self.s.allowed
-                and self._marker(key) not in plain(c["body"])]
+                and not (_who(c.get("author")) == self._me and plain(c["body"]).startswith(self._marker(key)))]
         body = plain(fields.get("description")).strip()
         if said:
             body += "\n\nComments, oldest first:\n" + "\n".join(f"- {text.strip()}" for text in said)
@@ -140,28 +140,32 @@ class Jira:
     def _marker(self, key: str) -> str:
         return f"AI squad report for {key}"
 
-    def find_comment(self, key: str) -> str | None:
+    def _title(self, key: str, round: int) -> str:
+        return f"{self._marker(key)}, round {round}"
+
+    def find_comment(self, key: str, round: int) -> str | None:
         page = self._call("GET", f"issue/{quote(key)}/comment?maxResults=100&orderBy=-created")
         for comment in page["comments"]:
-            if _who(comment.get("author")) == (self._me or self.sign_in()) and self._marker(key) in plain(comment["body"]):
+            if _who(comment.get("author")) == (self._me or self.sign_in()) \
+                    and plain(comment["body"]).split("\n")[0] == self._title(key, round):
                 return comment["id"]
         return None
 
-    def add_comment(self, key: str, lines: list) -> str:
-        return self._call("POST", f"issue/{quote(key)}/comment", {"body": self._document(key, lines)})["id"]
+    def add_comment(self, key: str, round: int, lines: list) -> str:
+        return self._call("POST", f"issue/{quote(key)}/comment", {"body": self._document(key, round, lines)})["id"]
 
-    def edit_comment(self, key: str, comment: str, lines: list) -> bool:
+    def edit_comment(self, key: str, comment: str, round: int, lines: list) -> bool:
         """False if somebody deleted the comment."""
         try:
-            self._call("PUT", f"issue/{quote(key)}/comment/{comment}", {"body": self._document(key, lines)})
+            self._call("PUT", f"issue/{quote(key)}/comment/{comment}", {"body": self._document(key, round, lines)})
             return True
         except Rejected as error:
             if error.status == 404:
                 return False
             raise
 
-    def _document(self, key: str, lines: list) -> dict:
-        return document([self._marker(key), *lines])
+    def _document(self, key: str, round: int, lines: list) -> dict:
+        return document([self._title(key, round), *lines])
 
 
 def _who(person: dict | None) -> str:

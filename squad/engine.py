@@ -211,7 +211,7 @@ class Engine:
 
     def _run_agent(self, ticket, project, repo, agent, folder, usd, seconds, lost) -> None:
         base = ticket["base_sha"]
-        task = Task(f"{ticket['key']}", report.prompt(ticket, project, ticket["feedback"]), folder, usd, seconds)
+        task = Task(f"{ticket['key']}", report.prompt(ticket, project, ticket["feedback"], self._asked(ticket)), folder, usd, seconds)
         run = self.store.run_started(ticket, agent.name, usd, self.config.limits.usd_per_day, self.clock())
         if run is None:
             why = f"the squad reached its limit of ${self.config.limits.usd_per_day:.2f} in 24 hours"
@@ -278,8 +278,8 @@ class Engine:
         usd = min(limits.usd_per_run, limits.usd_per_ticket - spent["usd"])
         minutes = min(limits.minutes_per_run, limits.minutes_per_ticket - spent["minutes"])
         if usd < 0.05 or minutes < 0.5:
-            raise NeedsPerson(f"it reached the limit for one ticket (${limits.usd_per_ticket:.2f} or "
-                              f"{limits.minutes_per_ticket:.0f} minutes)")
+            raise NeedsPerson(f"it reached the limit for one ticket, all rounds together (${limits.usd_per_ticket:.2f} or "
+                              f"{limits.minutes_per_ticket:.0f} minutes). Another round needs a higher limit in the settings")
         return usd, minutes * 60
 
     def _no_change(self, ticket, agent, result) -> None:
@@ -305,12 +305,18 @@ class Engine:
             self.store.save(ticket, refused=json.dumps(refused))
             return
         if kind is Outcome.QUESTION:
+            asked = self._asked(ticket) | {str(ticket["round"]): result.text}  # the answer alone may only say "yes"
+            self.store.set_note(f"asked:{ticket['key']}", asked)
             raise NeedsPerson(f"the agent asks: {result.text}")
         if kind is Outcome.BROKEN:
             if self.store.outcomes(ticket, kind.value) >= 3:
                 raise NeedsPerson(f"{name} failed three times without a usable answer. {result.text}")
             raise Unavailable(result.text)
         raise NeedsPerson(f"the agent was stopped before it finished. {result.text}")
+
+    def _asked(self, ticket) -> dict[str, str]:
+        """The questions agents asked about this ticket so far, by round."""
+        return self.store.note(f"asked:{ticket['key']}") or {}
 
     def _agent_ok(self, agent) -> None:
         for note in ("pause", "alert:sign-in", "alert:outage", "alert:limit"):
@@ -393,7 +399,7 @@ class Engine:
     # Telling people
 
     def _tell(self, ticket) -> None:
-        """Make the label and the one comment match the database."""
+        """Make the label and this round's comment match the database."""
         state = {"review": "review", "blocked": "blocked", "merged": "done", "closed": ""}.get(ticket["state"], "working")
         try:
             self.jira.show(ticket["key"], state, remove_ready=state == "working")
@@ -403,10 +409,11 @@ class Engine:
         self.store.save(ticket, untold=0)
 
     def _write_comment(self, ticket) -> None:
-        key, lines = ticket["key"], report.jira_comment(ticket, self.store.spent(ticket), self.jira.ready)
-        comment = ticket["comment_id"] or self.jira.find_comment(key)
-        if not comment or not self.jira.edit_comment(key, comment, lines):
-            comment = self.jira.add_comment(key, lines)
+        key, round = ticket["key"], ticket["round"]
+        lines = report.jira_comment(ticket, self.store.spent(ticket), self.jira.ready)
+        comment = ticket["comment_id"] or self.jira.find_comment(key, round)
+        if not comment or not self.jira.edit_comment(key, comment, round, lines):
+            comment = self.jira.add_comment(key, round, lines)
         self.store.save(ticket, comment_id=comment)
 
     def alert(self, name: str, text: str) -> None:

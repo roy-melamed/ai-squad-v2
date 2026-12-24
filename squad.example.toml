@@ -20,7 +20,7 @@ app_key_file = "/etc/squad/publisher.pem"
 
 [limits]
 usd_per_run = 2.0
-usd_per_ticket = 5.0
+usd_per_ticket = 5.0           # all rounds of a ticket together, like minutes_per_ticket
 usd_per_day = 20.0
 minutes_per_run = 20
 minutes_per_ticket = 60

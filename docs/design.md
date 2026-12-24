@@ -18,7 +18,7 @@ labelled in Jira -> build -> test -> publish -> review -> merged or closed
 2. **Build.** The agent gets a plain copy of the project and changes files.
 3. **Test.** The service runs the project's own tests on exactly that change. If they fail, the output goes back to the agent, twice at most.
 4. **Publish.** The service pushes one commit and opens one pull request.
-5. **Report.** One Jira comment, edited in place, says what changed, how to try it, what the tests said and what it cost.
+5. **Report.** One Jira comment for each round, edited in place, says what changed, how to try it, what the tests said and what it cost.
 
 ## Decisions worth explaining
 
@@ -36,7 +36,9 @@ labelled in Jira -> build -> test -> publish -> review -> merged or closed
 
 **A claim that expires.** A worker owns a ticket for two minutes and keeps renewing. If it dies, the claim runs out and another worker continues. Every write names the claim, so a worker that was only slow can't overwrite its successor.
 
-**Money is set aside first.** Each call is recorded with its cost limit before it starts. If the real cost never arrives, the limit counts as spent.
+**Money is set aside first.** Each call is recorded with its cost limit before it starts. If the real cost never arrives, the limit counts as spent. A ticket's limit covers all its rounds, so adding the label again never resets it.
+
+**A question stays with its answer.** Each round has its own comment, so a question isn't overwritten by the next report. The next round's prompt repeats the question, because an answer may only say "yes".
 
 **Any provider.** `squad/agents/__init__.py` is the whole contract: a task goes in, and one of nine outcomes comes out. The engine never mentions Claude.
 
