@@ -1,92 +1,70 @@
 # AI Squad V2
 
-What should happen when two customers try to book the last seat? The owner decides the outcome. AI Squad V2 turns that decision into checks, coordinates the work across projects and brings the result back to the owner on one Jira epic.
+Add a label to a Jira ticket and get a tested pull request.
 
-- **Specification-driven development (SDD)** sets the test before anyone edits code. The same criteria guide the initial assessment, any repair and the final verification.
-- **Human in the loop (HITL)** gives the owner the product decisions. The squad asks about unresolved choices, handles technical failures and shows the owner the combined result for acceptance.
+A small service watches Jira. When someone on your list adds the label `squad-ready`, a coding agent writes the change, the service runs the project's own tests in a sealed container, and a pull request opens for you to review. One Jira comment shows how it went. Nothing is set up per ticket.
 
-**[Follow one decision from conversation to evidence](docs/workflow.md)** · [Full-size diagram](docs/workflow.svg) · [Run six workflow tests](docs/workflow.md#try-it-locally)
+[How it works, and why](docs/design.md)
 
-[![The owner defines the outcome. The squad turns it into testable criteria, checks the current build, repairs defects and verifies each task. The owner reviews the combined result once on the Jira epic.](docs/workflow.svg)](docs/workflow.md)
+## Try it without any account
 
-The diagram shows the opt-in [delivery supervisor](delivery-service.md) with protected integration and Jira epics enabled. Purple marks owner decisions. Blue shows where the squad defines and checks the specification. [Planning and epic review](skills/squad-it/workflow.md) · [Supervisor setup](delivery-service.md#interviews-and-epics)
-
-## Try the isolated pilot
-
-What should an AI system do when the software already meets the specification? Try the last-seat experiment. Two customers request the last reservation at the same instant. One implementation grants it twice. The other needs no change.
-
-The **isolated pilot** runs separately from the [opt-in delivery supervisor](delivery-service.md). The scheduler, SQLite journals, concurrent booking requests and lost-response recovery run locally. The approvals, Jira service, model replies, integration checks and worker identities are fixtures. The examples require no credentials. The package uses the Python standard library and POSIX file locks. Use Python 3.10 or later on Linux for the full suite, which checks Linux socket credentials.
-
-### Compare the workflows
-
-From the repository root, run the following commands.
+Needs Linux with git and Python 3.10 or newer (3.10 also needs the package `tomli`). With Docker it also runs the real containers and the real Claude Code program. Jira, GitHub and the model are stand-ins, so it costs nothing.
 
 ```sh
-python3 -m ai_squad v2 pilot
-python3 verify.py
+docker build -t squad-claude -f ops/claude.Dockerfile ops   # optional
+docker pull python:3.12-slim                                # optional
+tests/run.sh
 ```
 
-The `v2 pilot` command measures only the matched booking benchmark. Use `python3 verify.py` for the overall isolated pilot verdict. It requires the benchmark, full suite and named gates for restart, alerts, stalls, adapter swaps, rollback, protected integration, disposable worker recovery and tracker readback. CI runs the same verifier. Fixture results measure protocol behavior and recovery in isolation.
+## Read the code
 
-The benchmark compares the original Board queue with V2 on the same two inputs. Both receive a worker that saves its result and loses the first reply. A simulated operator recovers the original Board claim. V2 reads back the durable result when the scheduler returns. The baseline is the Board API, which is narrower than a complete installation with extra recovery scripts. Time and disk use vary. Inspect `pairs` for raw actions, evidence and decision counts. The test fails on missed defects, budget overruns or failure to reduce manual recovery.
+Start with `engine.py`. It holds the whole flow and every decision about failures.
 
-Tests use temporary directories, child processes and loopback HTTP servers. The two recorded model protocols exercise parsing and refusal handling without paid inference. Installed clients use the command `ai-squad-v2` in an isolated environment. Avoid installing both generations into one environment because they share a Python import name.
+| File | What it does |
+| --- | --- |
+| `squad/engine.py` | What happens to a ticket, step by step, and when something fails |
+| `squad/store.py` | The database: tickets, claims, runs and their cost |
+| `squad/agents/` | The contract for any coding agent, and the Claude connector |
+| `squad/sandbox.py` | The containers |
+| `squad/repo.py` | Git, kept away from the agent |
+| `squad/jira.py`, `squad/github.py` | The two services it talks to |
+| `squad/report.py` | The words people read, and the prompt |
 
-## Try one scheduler with two projects
+## Run it
 
-```sh
-demo=$(mktemp -d)
-python3 -m ai_squad --root "$demo/a" v2 init --project alpha
-python3 -m ai_squad --root "$demo/b" v2 init --project beta --correct
-python3 -m ai_squad --root "$demo" v2 serve \
-  --config "$demo/a/.squad-v2/config.json" \
-  --config "$demo/b/.squad-v2/config.json" --cycles 6 --interval 1
-python3 -m ai_squad --root "$demo/a" v2 board
-python3 -m ai_squad --root "$demo/a" v2 evidence --outcome seat
-```
+1. Copy `squad.example.toml` to `/etc/squad/squad.toml` and fill it in.
+2. Put each key in the file it names, readable only by the service's user.
+3. Build the agent's image: `docker build -t squad-claude -f ops/claude.Dockerfile ops`
+4. Try every connection. This only reads: `python3 -m squad check --config /etc/squad/squad.toml`
+5. Do one round and stop: `python3 -m squad once --config /etc/squad/squad.toml`
+6. Keep it running with `ops/squad.service`.
 
-Each project has its own specification, tracker and ledger. Both use the same outcome ID. The scheduler admits one project with sends per cycle, remembers where to resume and skips past blocked projects. Use one shared scheduler root. A stopped scheduler can be observed independently with `v2 watch --max-age 60` on the project root.
+`python3 -m squad status` lists the tickets. `python3 -m squad health` fails when the service has gone quiet, so run it from somewhere outside the service.
 
-Use `v2 scan` to run one additional cycle. Copy a scan ID into `v2 replay --scan ID` to recompute its selection without calling a model or sending any work. Use `v2 lesson --id ID` to inspect a failed experiment. For a simulated decision, use the exact revision and question ID on the current card.
+The service's user needs access to Docker, which on most servers is as powerful as root. Give it an account of its own.
 
-```sh
-python3 -m ai_squad --root "$demo/a" v2 reply --outcome seat \
-  --decision accept --revision REVISION --question QUESTION_ID
-python3 -m ai_squad --root "$demo/a" v2 scan
-```
+## Labels
 
-The example records a synthetic owner decision for the booking case. It gives no authority over any real project.
+| Label | Meaning |
+| --- | --- |
+| `squad-ready` | You add it. Work may start |
+| `squad-working` | The squad has the ticket |
+| `squad-review` | A pull request waits for you |
+| `squad-blocked` | It needs you. The comment says why |
+| `squad-done` | You merged the pull request |
 
-## Boundaries
+To continue a blocked ticket, answer in a comment or edit the ticket, then add `squad-ready` again. That starts a new round from the current `stage`. Adding it while the squad is working also asks for another round, after this one.
 
-- [Working agreement](AGENTS.md) and [workflow skill](skills/squad-it/SKILL.md) define the portable rules.
-- [Core](ai_squad/v2/core.py) ranks recorded proposals, reserves before delivery and stores replay inputs. [Broker](ai_squad/v2/broker.py) serializes cycles. [Tracker](ai_squad/v2/jira.py) has an injectable serialized service and local fixtures. [Workers](ai_squad/v2/workers.py) support subprocess packets and an injected session client. The example uses a deterministic recorded planner and a local booking harness.
-- [Learning](ai_squad/v2/learning.py) archives referenced lessons, evaluates policy changes and supports recovery of disposable scratch entries. Its archive is local. It never deletes working files.
-- [Baseline](ai_squad/_baseline/) is the frozen Board comparison from AI Squad revision `89b8fc8ff4ddbdb6405c784181095ff5c7f04e48`. It has no scheduled service. Its role definitions exist only for the measurement.
-- `python3 -m ai_squad v2 inventory PATH_TO_QUEUE [OTHER_QUEUE]` reports checkpoints and pending work from old dispatcher ledgers in read-only mode. Keep these reports private. They do not cover out-of-band holds or prove migration readiness.
+## Add another provider
 
-## Opt-in delivery and live handover
+Write one class with a `run` method that returns a `Result`, and add it to `connect()` in `squad/agents/__init__.py`. `tests/fakes.py` has a 15-line example.
 
-The delivery engine routes approved outcomes by capability and capacity. It can
-use disposable workers for assessment, bounded repair, exact independent
-review and frozen testing after verified protected integration. Acknowledged
-work and verified evidence drive tracker projection. Stalls and uncertain
-effects remain in recovery. The engine verifies submitted integration evidence
-through its adapter. Merge, promotion, spending and deployment each retain
-their own authorization.
+## The earlier version
 
-The [engine guide](DELIVERY.md) defines the project- and harness-independent
-contract. The [delivery supervisor guide](delivery-service.md) covers the private
-registry and opt-in service. The [command worker guide](command-worker.md)
-describes the Linux adapter, including the need for external sandboxing,
-credential isolation and verified native accounts.
+This is a full rewrite. The earlier code needed every ticket set up by hand, so it was replaced and stays in the git history, up to commit `c39011a`. Its safety rules live on here: record an action before doing it, look before repeating it, and give agents no Jira or GitHub keys.
 
-Follow the [handover procedure](HANDOVER.md) before live use. Match live inputs
-read-only, preserve earlier receipts, decisions and holds, verify operational
-limits, and independently review and test the frozen delivery release. Each project needs activation authority. An owner can opt into
-[reviewed maintenance](maintenance.md) once to automate routine switches.
-Human acceptance binds the tested epic revision set. Inhibit the old writer before
-starting its replacement. On rollback, fence the new writer and reconcile
-outstanding effects before restoring the previous one.
+## Not there yet
 
-See [terminal chat, model adapters and missing evidence](conversation.md).
+- Review by a second model, and merging to `stage`.
+- Projects whose tests need a database or another service beside them.
+- Changes that need a new package.

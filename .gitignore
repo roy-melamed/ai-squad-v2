@@ -7,3 +7,6 @@ dist/
 .squad*/
 *.sqlite*
 .env*
+squad.toml
+*.key
+*.pem

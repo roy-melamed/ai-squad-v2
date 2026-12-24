@@ -1,0 +1,105 @@
+"""Settings: one TOML file per installation, secrets in separate files.
+
+Nothing here is per ticket. A ticket needs a label, never a settings change.
+"""
+
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib
+
+
+@dataclass(frozen=True)
+class Jira:
+    url: str                     # https://you.atlassian.net
+    email: str
+    token_file: str
+    allowed: tuple[str, ...]     # Jira account ids whose label starts work
+    label: str = "squad"         # prefix: squad-ready, squad-working, squad-review ...
+
+
+@dataclass(frozen=True)
+class GitHub:
+    app_id: int = 0              # a GitHub App (preferred) ...
+    app_key_file: str = ""
+    token_file: str = ""         # ... or a fine-grained token
+    api: str = "https://api.github.com"
+    git: str = "https://github.com"
+
+
+@dataclass(frozen=True)
+class Limits:
+    usd_per_run: float = 2.0     # one call to an agent
+    usd_per_ticket: float = 5.0
+    usd_per_day: float = 20.0
+    minutes_per_run: float = 20
+    minutes_per_ticket: float = 60
+    minutes_per_test: float = 15
+    fix_rounds: int = 2          # times failing tests go back to the agent
+
+
+@dataclass(frozen=True)
+class Project:
+    key: str                     # the Jira project key
+    repo: str                    # owner/name
+    image: str                   # container image with the language installed
+    test: str                    # the project's own test command
+    setup: str = "true"          # installs dependencies; runs on trusted code only
+    base: str = "stage"
+    protected: tuple[str, ...] = (".github/*", ".claude/*")
+
+
+@dataclass(frozen=True)
+class Config:
+    data: Path
+    jira: Jira
+    github: GitHub
+    projects: dict[str, Project]
+    agents: dict[str, dict]      # name -> that connector's own settings
+    builders: tuple[str, ...]    # order in which agents are tried
+    limits: Limits = field(default_factory=Limits)
+    poll_seconds: int = 60
+    workers: int = 1
+    claim_seconds: int = 120
+    alert_url: str = ""          # receives {"text": "..."}; Slack and similar accept it
+
+
+def _build(cls, raw: dict, where: str, **extra):
+    known = {f.name for f in fields(cls)}
+    if unknown := set(raw) - known:
+        raise ValueError(f"[{where}] has unknown settings: {', '.join(sorted(unknown))}")
+    values = {k: tuple(v) if isinstance(v, list) else v for k, v in raw.items()}
+    try:
+        return cls(**values, **extra)
+    except TypeError as error:
+        raise ValueError(f"[{where}] {error}") from None
+
+
+def load(path: str | Path) -> Config:
+    raw = tomllib.loads(Path(path).read_text())
+    if missing := {"data", "jira", "github"} - set(raw):
+        raise ValueError(f"missing from the settings: {', '.join(sorted(missing))}")
+    projects = {key: _build(Project, value, f"projects.{key}", key=key)
+                for key, value in raw.pop("projects", {}).items()}
+    agents = raw.pop("agents", {})
+    builders = tuple(agents.pop("builders", ()))
+    config = _build(
+        Config, {k: v for k, v in raw.items() if k not in ("jira", "github", "limits", "data")}, "top level",
+        data=Path(raw["data"]), projects=projects, agents=agents, builders=builders,
+        jira=_build(Jira, raw["jira"], "jira"), github=_build(GitHub, raw["github"], "github"),
+        limits=_build(Limits, raw.get("limits", {}), "limits"))
+    if not projects:
+        raise ValueError("add at least one [projects.KEY]")
+    if not config.jira.allowed:
+        raise ValueError("[jira] allowed is empty, so nobody could start work")
+    if not builders or set(builders) - set(agents):
+        raise ValueError("[agents] builders must name agents that have their own section")
+    return config
+
+
+def secret(path: str) -> str:
+    """Read at every use, so a renewed key works without a restart."""
+    return Path(path).read_text().strip()

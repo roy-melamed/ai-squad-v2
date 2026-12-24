@@ -1,0 +1,297 @@
+"""Stand-ins for Jira, GitHub, the agents and the containers.
+
+Jira and GitHub are real HTTP servers on this machine, and GitHub serves real git,
+so the service's own network code and git commands are what gets tested. Rules
+that have caused trouble before are copied from the official documentation.
+"""
+
+import base64
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from squad.agents import Outcome, Result
+from squad.errors import Stopping, Unavailable
+from squad.sandbox import Exit
+
+ROY, STRANGER, BOT = "acc-roy", "acc-stranger", "acc-bot"
+GIT = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+       "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": "/dev/null"}
+
+
+def git(folder, *args):
+    return subprocess.run(["git", *args], cwd=folder, env=GIT, check=True, capture_output=True, text=True).stdout.strip()
+
+
+class Server:
+    """An HTTP server with a list of requests and a way to make requests fail."""
+
+    def __init__(self):
+        self.requests, self.failures = [], []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _handle(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                outer.requests.append((self.command, self.path))
+                # A failure is (method, pattern, status, "before" or "after"). "after" does the work, then loses the answer.
+                failure = next((f for f in outer.failures if f[0] == self.command and re.search(f[1], self.path)), None)
+                if failure and failure[3] == "cut":
+                    self.send_response(200)
+                    self.send_header("Content-Length", "500")
+                    self.end_headers()
+                    self.wfile.write(b'[{"half')
+                    self.close_connection = True
+                    return None
+                if failure and failure[3] == "before":
+                    return self._send(failure[2], b"{}")
+                status, answer, kind = outer.answer(self, body)
+                if failure:
+                    return self._send(failure[2], b"{}")
+                self._send(status, answer if isinstance(answer, bytes) else json.dumps(answer).encode(), kind)
+
+            def _send(self, status, data, kind="application/json"):
+                self.send_response(status)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = do_PUT = _handle
+
+        class Quiet(ThreadingHTTPServer):
+            def handle_error(self, *args):
+                pass
+
+        self.http = Quiet(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.http.server_port}"
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def fail(self, method, pattern, status=503, when="before"):
+        self.failures.append((method, pattern, status, when))
+
+    def close(self):
+        self.http.shutdown()
+        self.http.server_close()
+
+
+class FakeJira(Server):
+    def __init__(self):
+        super().__init__()
+        self.issues, self.search_lag, self._id, self.dead_key = {}, [], 100, False
+
+    def _next(self):
+        self._id += 1
+        return str(self._id)
+
+    def add(self, key, title, text, by=ROY):
+        body = {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}]}
+        self.issues[key] = {"summary": title, "description": body, "labels": [], "creator": {"accountId": by},
+                            "comments": [], "changelog": []}
+
+    def _log(self, key, by, field, old, new):
+        self.issues[key]["changelog"].append({"id": self._next(), "author": {"accountId": by}, "items": [
+            {"field": field, "fromString": old, "toString": new}]})
+
+    def set_labels(self, key, labels, by):
+        issue = self.issues[key]
+        self._log(key, by, "labels", " ".join(issue["labels"]), " ".join(labels))
+        issue["labels"] = labels
+
+    def label(self, key, by=ROY, name="squad-ready"):
+        self.set_labels(key, self.issues[key]["labels"] + [name], by)
+
+    def edit(self, key, by, title):
+        self._log(key, by, "summary", self.issues[key]["summary"], title)
+        self.issues[key]["summary"] = title
+
+    def comment(self, key, by, text):
+        body = {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}]}
+        comment = {"id": self._next(), "author": {"accountId": by}, "updateAuthor": {"accountId": by}, "body": body}
+        self.issues[key]["comments"].append(comment)
+        return comment
+
+    def answer(self, request, body):
+        assert request.headers["Authorization"] == "Basic " + base64.b64encode(b"bot@example.com:jira-token-1234").decode()
+        parts = urlsplit(request.path)
+        query = {k: v[0] for k, v in parse_qs(parts.query).items()}
+        path = unquote(parts.path).removeprefix("/rest/api/3/")
+        data = json.loads(body) if body else {}
+        ok = "application/json"
+        if path == "myself":
+            return (401, {}, ok) if self.dead_key else (200, {"accountId": BOT}, ok)
+        if path == "search/jql" and self.dead_key:  # Jira really answers this way: JRACLOUD-97088
+            return 200, {"issues": [], "isLast": True}, ok
+        if path == "search":
+            return 410, {"errorMessages": ["removed, use /rest/api/3/search/jql"]}, ok
+        if path == "search/jql":
+            projects = re.findall(r'"([^"]+)"', query["jql"].split(")")[0])
+            label = re.search(r'labels = "([^"]+)"', query["jql"])[1]
+            hits = [k for k, i in self.issues.items() if k.split("-")[0] in projects and label in i["labels"]]
+            hits += [k for k in self.search_lag if k not in hits]
+            start, size = int(query.get("nextPageToken", 0)), 2  # tiny pages, so paging is always exercised
+            page = {"issues": [{"id": k, "key": k} for k in hits[start:start + size]], "isLast": start + size >= len(hits)}
+            return 200, page | ({} if page["isLast"] else {"nextPageToken": str(start + size)}), ok
+        _, key, *rest = path.split("/")
+        issue = self.issues.get(key)
+        if not issue:
+            return 404, {}, ok
+        if not rest and request.command == "GET":
+            return 200, {"key": key, "fields": {f: issue[f] for f in query["fields"].split(",")}}, ok
+        if not rest:
+            labels = list(issue["labels"])
+            for change in data["update"]["labels"]:
+                if "remove" in change:
+                    labels = [label for label in labels if label != change["remove"]]
+                elif change["add"] not in labels:
+                    labels.append(change["add"])
+            self.set_labels(key, labels, BOT)
+            return 204, b"", ok
+        if rest == ["changelog"]:
+            start = int(query["startAt"])
+            page = issue["changelog"][start:start + 2]
+            return 200, {"values": page, "isLast": start + 2 >= len(issue["changelog"])}, ok
+        if rest == ["comment"] and request.command == "GET":
+            return 200, {"comments": list(reversed(issue["comments"]))}, ok
+        if rest == ["comment"]:
+            comment = self.comment(key, BOT, "")
+            comment["body"] = data["body"]
+            return 201, comment, ok
+        comment = next((c for c in issue["comments"] if c["id"] == rest[1]), None)
+        if not comment:
+            return 404, {}, ok
+        comment["body"] = data["body"]
+        return 200, comment, ok
+
+
+class FakeGitHub(Server):
+    """Pull requests as JSON, and git over HTTP through git's own server program."""
+
+    def __init__(self, folder: Path, files: dict[str, str]):
+        super().__init__()
+        self.root, self.pulls, self.app = folder, [], None
+        seed = folder / "seed"
+        seed.mkdir(parents=True)
+        git(seed, "init", "-q", "-b", "stage")
+        for name, text in files.items():
+            (seed / name).parent.mkdir(parents=True, exist_ok=True)
+            (seed / name).write_text(text)
+        git(seed, "add", "-A")
+        git(seed, "commit", "-qm", "start")
+        self.bare = folder / "roy" / "demo.git"
+        git(folder, "clone", "-q", "--bare", str(seed), str(self.bare))
+        git(self.bare, "config", "http.receivepack", "true")
+
+    def branches(self):
+        return git(self.bare, "for-each-ref", "--format=%(refname:short)", "refs/heads").split()
+
+    def show(self, branch, path):
+        return git(self.bare, "show", f"{branch}:{path}")
+
+    def answer(self, request, body):
+        parts = urlsplit(request.path)
+        if ".git/" in parts.path:
+            return self._git(request, parts, body)
+        ok = "application/json"
+        if self.app and (parts.path.endswith("/installation") or parts.path.startswith("/app/")):
+            return self.app(request, parts.path, body)
+        assert request.headers["Authorization"] == "Bearer github-token-1234"
+        path = parts.path.removeprefix("/repos/roy/demo/")
+        if path == "pulls" and request.command == "GET":
+            branch = parse_qs(parts.query)["head"][0].removeprefix("roy:")
+            return 200, [p for p in self.pulls if p["head"] == branch], ok
+        if path == "pulls":
+            data = json.loads(body)
+            if data["head"] not in self.branches() or any(p["head"] == data["head"] for p in self.pulls):
+                return 422, {"message": "Validation Failed"}, ok
+            number = len(self.pulls) + 1
+            self.pulls.append(data | {"number": number, "state": "open", "merged": False,
+                                      "html_url": f"https://github.example/roy/demo/pull/{number}"})
+            return 201, self.pulls[-1], ok
+        return 200, self.pulls[int(path.split("/")[1]) - 1], ok
+
+    def _git(self, request, parts, body):
+        expected = "Basic " + base64.b64encode(b"x-access-token:github-token-1234").decode()
+        if request.headers["Authorization"] != expected:
+            return 401, {}, "application/json"
+        done = subprocess.run(["git", "http-backend"], input=body, capture_output=True, env={
+            **GIT, "GIT_PROJECT_ROOT": str(self.root), "GIT_HTTP_EXPORT_ALL": "1", "REMOTE_USER": "bot",
+            "PATH_INFO": unquote(parts.path), "QUERY_STRING": parts.query, "REQUEST_METHOD": request.command,
+            "CONTENT_TYPE": request.headers.get("Content-Type", ""), "CONTENT_LENGTH": str(len(body)),
+            "HTTP_CONTENT_ENCODING": request.headers.get("Content-Encoding", ""),
+            "GIT_PROTOCOL": request.headers.get("Git-Protocol", "")})
+        head, _, data = done.stdout.partition(b"\r\n\r\n")
+        fields = dict(line.split(": ", 1) for line in head.decode().split("\r\n") if ": " in line)
+        return int(fields.get("Status", "200").split()[0]), data, fields.get("Content-Type", "text/plain")
+
+
+class ScriptedAgent:
+    """Plays a list of moves, one per call. A move writes files and returns a Result, or raises."""
+
+    def __init__(self, name, *moves):
+        self.name, self.moves, self.tasks = name, list(moves), []
+
+    def run(self, task, cancel):
+        self.tasks.append(task)
+        assert not (task.folder / ".git").exists(), "the agent must never see git's own files"
+        move = self.moves.pop(0) if len(self.moves) > 1 else self.moves[0]
+        return move(task, cancel)
+
+
+def writes(files: dict[str, str], cost=0.25, **more):
+    def move(task, cancel):
+        for name, text in files.items():
+            (task.folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (task.folder / name).write_text(text)
+        return Result(Outcome.DONE, "Did what the ticket asks.", "Run it and look.", cost_usd=cost, **more)
+    return move
+
+
+def ends(outcome, text="", cost=0.0, **more):
+    return lambda task, cancel: Result(outcome, text or outcome.value, cost_usd=cost, **more)
+
+
+class LocalSandbox:
+    """Runs the test command in a temporary folder. For the test suite only: it isolates nothing."""
+
+    def __init__(self):
+        self.tests_run, self.down = 0, False
+
+    def prepare(self, project, base_sha, files, cancel=None):
+        if self.down:
+            raise Unavailable("the container could not start: no daemon")
+        return "local"
+
+    def test(self, image, project, files, name, seconds, cancel=None):
+        if cancel and cancel.is_set():
+            raise Stopping()
+        self.tests_run += 1
+        started = time.monotonic()
+        try:
+            done = subprocess.run(["sh", "-c", project.test], cwd=files, capture_output=True, text=True, timeout=seconds,
+                                  env={"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1"})
+        except subprocess.TimeoutExpired:
+            return Exit(-9, "", seconds, True)
+        return Exit(done.returncode, done.stdout + done.stderr, time.monotonic() - started)
+
+
+class Clock:
+    """Time that moves only when a test says so."""
+
+    def __init__(self):
+        self.now = 1_800_000_000.0
+
+    def __call__(self):
+        return self.now
+
+    def forward(self, seconds):
+        self.now += seconds
