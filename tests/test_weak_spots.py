@@ -206,6 +206,12 @@ class WeakSpots(Case):
             self.clock.forward(1801)
         self.assertEqual((self.row(engine)["state"], self.row(engine)["untold"]), ("review", 0))
 
+    def test_tickets_are_linked_to_the_site_people_open(self):
+        """A Jira key with scopes works only at another address, which people can't open."""
+        jira = dataclasses.replace(self.config.jira, site="https://people.example")
+        self.go(self.engine(ScriptedAgent("one", writes(GOOD)), jira=jira))
+        self.assertIn("(https://people.example/browse/DEMO-1)", self.github.pulls[0]["body"])
+
     def test_task_lists_keep_their_lines(self):
         items = [{"type": "taskItem", "content": [{"type": "text", "text": text}]} for text in ("Add login", "Log nothing")]
         self.assertEqual(plain({"type": "taskList", "content": items}), "- Add login\n- Log nothing\n")

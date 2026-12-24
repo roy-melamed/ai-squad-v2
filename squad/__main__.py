@@ -66,7 +66,13 @@ def health(engine: Engine, max_age: int) -> int:
 def check(engine: Engine) -> int:
     """Try every connection by reading only. Starts no agent and changes nothing."""
     config, bad = engine.config, 0
-    looks = {"Jira sign-in": engine.jira.sign_in, "Jira search": lambda: engine.jira.labelled(config.projects)}
+    docker = engine.sandbox._docker
+    looks = {"Docker": lambda: docker("version", must=True), "Jira sign-in": engine.jira.sign_in,
+             "Jira search": lambda: engine.jira.labelled(config.projects)}
+    for name in config.builders:
+        image = getattr(engine.agents[name], "image", None)
+        if image:
+            looks[f"image {image}"] = lambda i=image: docker("image", "inspect", i, must=True)
     for project in config.projects.values():
         looks[f"GitHub {project.repo}"] = lambda p=project: engine._repo(p).fetch()
     for name, look in looks.items():

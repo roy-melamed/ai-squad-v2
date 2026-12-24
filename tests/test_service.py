@@ -88,7 +88,7 @@ class Service(Case):
 
     def test_check_health_and_status(self):
         check = self.start("check")
-        self.assertEqual((check.wait(30), check.stdout.read().count("ok ")), (0, 3))
+        self.assertEqual((check.wait(30), check.stdout.read().count("ok ")), (0, 5))
         self.assertEqual(self.jira.issues["DEMO-1"]["comments"], [])
         self.assertEqual(self.start("health").wait(10), 1, "nothing has looked at Jira yet")
         self.assertEqual(self.start("once").wait(30), 0)
