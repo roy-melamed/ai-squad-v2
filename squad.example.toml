@@ -6,6 +6,9 @@ workers = 1                    # tickets worked on at the same time; keep 1 on a
 
 [jira]
 url = "https://your-site.atlassian.net"
+# A key with scopes needs this address instead, and your own site's address beside it:
+# url = "https://api.atlassian.com/ex/jira/your-cloud-id"
+# site = "https://your-site.atlassian.net"
 email = "agents@example.com"   # the squad's own Jira account
 token_file = "/etc/squad/jira.key"
 allowed = ["your-jira-account-id"]   # whose label starts work

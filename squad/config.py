@@ -19,6 +19,10 @@ class Jira:
     token_file: str
     allowed: tuple[str, ...]     # Jira account ids whose label starts work
     label: str = "squad"         # prefix: squad-ready, squad-working, squad-review ...
+    site: str = ""               # where people open tickets, if that isn't url
+
+    def link(self, key: str) -> str:
+        return f"{(self.site or self.url).rstrip('/')}/browse/{key}"
 
 
 @dataclass(frozen=True)
@@ -93,6 +97,8 @@ def load(path: str | Path) -> Config:
         limits=_build(Limits, raw.get("limits", {}), "limits"))
     if not projects:
         raise ValueError("add at least one [projects.KEY]")
+    if config.jira.url.startswith("https://api.atlassian.com") and not config.jira.site:
+        raise ValueError("[jira] url is Jira's address for keys with scopes, so site must hold your own site's address")
     if not config.jira.allowed:
         raise ValueError("[jira] allowed is empty, so nobody could start work")
     if not builders or set(builders) - set(agents):

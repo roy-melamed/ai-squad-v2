@@ -365,13 +365,13 @@ class Engine:
 
     def _publish(self, ticket, project: Project, lost) -> None:
         branch = f"squad/{ticket['key']}" + (f"-{ticket['round']}" if ticket["round"] > 1 else "")
-        link = f"{self.config.jira.url.rstrip('/')}/browse/{ticket['key']}"
         self._once(ticket, "push", lambda: None, lambda: self._repo(project).push(ticket["commit_sha"], branch))
         pull = self._once(
             ticket, "pull request", lambda: self.github.find_pull(project.repo, branch),
             lambda: self.github.open_pull(project.repo, branch, project.base,
                                           report.quiet(f"{ticket['key']}: {ticket['title']}")[:250],
-                                          report.pull_body(ticket, self.store.spent(ticket), link)))
+                                          report.pull_body(ticket, self.store.spent(ticket),
+                                                           self.config.jira.link(ticket["key"]))))
         self.store.save(ticket, state="review", pr_url=pull["url"], pr_number=pull["number"], untold=1)
         log.info("%s ready for review: %s", ticket["key"], pull["url"])
 
