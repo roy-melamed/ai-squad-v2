@@ -131,6 +131,9 @@ class Store:
             "FROM runs WHERE key=?", ticket["round"], ticket["key"])[0]
         return dict(row)
 
+    def spent_since(self, moment: float) -> float:
+        return self._run("SELECT COALESCE(SUM(COALESCE(cost_usd, cap_usd)),0) usd FROM runs WHERE started >= ?", moment)[0]["usd"]
+
     # Outside writes
 
     def action(self, ticket, name: str):

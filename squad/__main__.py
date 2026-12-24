@@ -1,6 +1,8 @@
 """Commands: run, once, status, health, check."""
 
 import argparse
+import contextlib
+import fcntl
 import logging
 import signal
 import sys
@@ -34,19 +36,36 @@ def run(engine: Engine) -> None:
                     continue
             except Exception:
                 logging.getLogger("squad").exception("worker fault")
+                engine.stop.wait(60)
             engine.stop.wait(5)
 
+    engine.store.set_note("sign_of_life", None)  # say at once that we are back
     threads = [threading.Thread(target=worker) for _ in range(engine.config.workers)]
     for thread in threads:
         thread.start()
     while not engine.stop.is_set():
         try:
             engine.poll()
+            engine.sign_of_life()
         except Exception:
             logging.getLogger("squad").exception("poll fault")
         engine.stop.wait(engine.config.poll_seconds)
     for thread in threads:
         thread.join()
+    engine.sign_of_life(running=False)
+
+
+@contextlib.contextmanager
+def only_one(engine: Engine):
+    """One working process per data folder. The lock goes away with the process, however it ends."""
+    with open(engine.config.data / "squad.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(f"another squad is already working with {engine.config.data}")
+        with contextlib.suppress(Unavailable):
+            engine.sandbox.clear()
+        yield
 
 
 def status(engine: Engine) -> None:
@@ -69,7 +88,11 @@ def check(engine: Engine) -> int:
     docker = engine.sandbox._docker
     looks = {"Docker": lambda: docker("version", must=True), "Jira sign-in": engine.jira.sign_in,
              "Jira search": lambda: engine.jira.labelled(config.projects)}
-    doubts = {f"Jira writing {project}": lambda p=project: engine.jira.can_write(p) for project in config.projects}
+    places = list(config.projects)
+    if ticket := config.jira.status_ticket:
+        looks[f"status ticket {ticket}"] = lambda: engine.jira.find_comment(ticket, "")
+        places += {ticket.rsplit("-", 1)[0]} - set(places)
+    doubts = {f"Jira writing {project}": lambda p=project: engine.jira.can_write(p) for project in places}
     for name in config.builders:
         agent = engine.agents[name]
         if image := getattr(agent, "image", None):
@@ -106,12 +129,14 @@ def main() -> int:
         return check(engine)
     if options.command == "status":
         status(engine)
-    elif options.command == "once":
-        engine.poll()
-        while not stop.is_set() and engine.work():
-            pass
     else:
-        run(engine)
+        with only_one(engine):
+            if options.command == "run":
+                run(engine)
+            else:
+                engine.poll()
+                while not stop.is_set() and engine.work():
+                    pass
     return 0
 
 

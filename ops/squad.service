@@ -1,18 +1,24 @@
-# /etc/systemd/system/squad.service
+# A template. ops/install-service.sh fills in the @PARTS@ and puts it in /etc/systemd/system.
 [Unit]
-Description=AI squad
+Description=AI squad (@NAME@)
 After=network-online.target docker.service
-Wants=network-online.target
-Requires=docker.service
+Wants=network-online.target docker.service
 
 [Service]
-User=squad
-WorkingDirectory=/opt/ai-squad-v2
-ExecStart=/usr/bin/python3 -m squad run --config /etc/squad/squad.toml
+User=@USER@
+WorkingDirectory=@APP@
+ExecStart=/usr/bin/python3 -m squad run --config @SETTINGS@
+Nice=10
+NoNewPrivileges=true
+# After a crash: again in 10 seconds, then more and more slowly, up to 10 minutes.
 Restart=always
 RestartSec=10
-TimeoutStopSec=60
-NoNewPrivileges=true
+RestartSteps=6
+RestartMaxDelaySec=600
+# On a stop, only the squad itself gets the signal. It then ends its own containers and git
+# commands. Without this, Docker's client would get it too, and it would look like a failed run.
+KillMode=mixed
+TimeoutStopSec=120
 
 [Install]
 WantedBy=multi-user.target

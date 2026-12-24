@@ -31,6 +31,7 @@ log = logging.getLogger("squad")
 
 QUIET_WAIT = 10 * 60         # shorter waits than this aren't worth a line in Jira
 TELL_AFTER = 5               # failed looks in a row before someone is alerted
+SIGN_OF_LIFE = 3600          # how often the status ticket is renewed
 GIVE_UP_TELLING = 50         # about a day of trying to update a ticket that is finished anyway
 
 
@@ -73,7 +74,7 @@ class Engine:
 
     def _consider(self, key: str) -> None:
         row = self.store.ticket(key)
-        if row and row["state"] in ACTIVE:
+        if row and row["state"] in ACTIVE or key == self.config.jira.status_ticket:
             return
         found = self.jira.read(key)
         if not found:
@@ -96,6 +97,10 @@ class Engine:
 
     def work(self) -> bool:
         """Take one ticket as far as it can go now. False if nothing was waiting."""
+        free = shutil.disk_usage(self.config.data).free / 1e9
+        if free < self.config.limits.min_free_gb:  # a full disk would break the database and everything else here
+            self.alert("disk", f"only {free:.1f} GB of disk space is left, so no work starts until there is more")
+            return False
         ticket = self.store.claim(self.clock(), self.config.claim_seconds)
         if not ticket:
             return False
@@ -409,12 +414,24 @@ class Engine:
         self.store.save(ticket, untold=0)
 
     def _write_comment(self, ticket) -> None:
-        key, round = ticket["key"], ticket["round"]
-        lines = report.jira_comment(ticket, self.store.spent(ticket), self.jira.ready)
-        comment = ticket["comment_id"] or self.jira.find_comment(key, round)
-        if not comment or not self.jira.edit_comment(key, comment, round, lines):
-            comment = self.jira.add_comment(key, round, lines)
-        self.store.save(ticket, comment_id=comment)
+        key, lines = ticket["key"], report.jira_comment(ticket, self.store.spent(ticket), self.jira.ready)
+        title = self.jira.title(key, ticket["round"])
+        self.store.save(ticket, comment_id=self.jira.put_comment(key, title, lines, ticket["comment_id"]))
+
+    def sign_of_life(self, running: bool = True) -> None:
+        """Renew one comment on the status ticket every hour. When it gets old, the squad has stopped."""
+        key, now = self.config.jira.status_ticket, self.clock()
+        if not key or running and now - (self.store.note("sign_of_life") or 0) < SIGN_OF_LIFE:
+            return
+        lines = report.status_comment(running, now, self.store.tickets(), self.store.spent_since(now - 24 * 3600),
+                                      self.config.limits.usd_per_day)
+        try:
+            comment = self.jira.put_comment(key, "AI squad status", lines, self.store.note("status_comment"))
+        except (Unavailable, Rejected) as error:
+            log.warning("the status ticket was not updated: %s", error)
+            return
+        self.store.set_note("status_comment", comment)
+        self.store.set_note("sign_of_life", now if running else None)
 
     def alert(self, name: str, text: str) -> None:
         """Message a person outside Jira, at most once a day for the same thing."""
@@ -422,13 +439,19 @@ class Engine:
         if sent and self.clock() - sent < 24 * 3600:
             return
         log.error("ALERT %s", text)
+        ways, sent = [], 0
         if self.config.alert_url:
+            ways.append(lambda: http.call("POST", self.config.alert_url, {}, {"text": f"AI squad: {text}"}, read=False))
+        if self.config.jira.status_ticket:  # a new comment, so Jira mails whoever watches the ticket
+            ways.append(lambda: self.jira.add_comment(self.config.jira.status_ticket, "AI squad alert", [text]))
+        for send in ways:
             try:
-                http.call("POST", self.config.alert_url, {}, {"text": f"AI squad: {text}"}, read=False)
+                send()
+                sent += 1
             except Exception as error:
                 log.error("the alert could not be sent: %s", error)
-                return  # not marked as sent, so it goes out next time
-        self.store.set_note(f"alert:{name}", self.clock())
+        if sent or not ways:  # otherwise it goes out next time
+            self.store.set_note(f"alert:{name}", self.clock())
 
     def _look_failed(self, name: str, error) -> None:
         count = (self.store.note(f"misses:{name}") or 0) + 1

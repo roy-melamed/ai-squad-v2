@@ -13,6 +13,7 @@ url = "https://your-site.atlassian.net"
 email = "agents@example.com"   # the squad's own Jira account
 token_file = "/etc/squad/jira.key"
 allowed = ["your-jira-account-id"]   # whose label starts work
+# status_ticket = "DEMO-7"     # a ticket you watch: alerts arrive there, and an hourly sign of life
 
 [github]
 app_id = 0                     # the publishing bot (a GitHub App)
@@ -26,6 +27,7 @@ minutes_per_run = 20
 minutes_per_ticket = 60
 minutes_per_test = 15
 fix_rounds = 2
+min_free_gb = 3                # with less disk space than this, no work starts
 
 [agents]
 builders = ["claude"]          # tried in this order

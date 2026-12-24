@@ -37,13 +37,17 @@ Start with `engine.py`. It holds the whole flow and every decision about failure
 3. Build the agent's image: `docker build -t squad-claude -f ops/claude.Dockerfile ops`
 4. Try every connection: `python3 -m squad check --config /etc/squad/squad.toml`. It changes nothing. `UNSURE` marks what it couldn't prove, and the agent's key is only looked at, not tried
 5. Do one round and stop: `python3 -m squad once --config /etc/squad/squad.toml`
-6. Keep it running with `ops/squad.service`.
+6. Keep it running: `ops/install-service.sh squad /etc/squad/squad.toml`, run by the squad's own user, writes a systemd service and leaves it switched off. `sudo systemctl enable --now squad` starts it, now and after every reboot. This needs systemd 254 or newer, as in Ubuntu 24.04.
+
+Give it a `status_ticket` in the settings, a Jira ticket that you watch. Alerts arrive there as new comments, so Jira mails you. One more comment there is renewed every hour. If it is more than two hours old, the squad has stopped or can't reach Jira.
+
+Stopping is safe at any moment, and the ticket continues later. A Claude run that is cut off counts with its full cost limit, because its real cost is unknown. So stop when the status comment says that nothing is in work, if you can.
 
 `python3 -m squad status` lists the tickets. `python3 -m squad health` fails when the service has gone quiet, so run it from somewhere outside the service.
 
 The service's user needs access to Docker, which on most servers is as powerful as root. Give it an account of its own.
 
-Several squads can share a server if each has its own `data` folder. Containers and images are named after that folder, so stop the service before you move it.
+Only one process works with a `data` folder at a time, and a second one refuses to start. Several squads can share a server if each has its own `data` folder and its own Jira projects. Containers and images are named after that folder, so stop the service before you move it.
 
 ## Labels
 
