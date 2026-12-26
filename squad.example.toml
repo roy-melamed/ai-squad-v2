@@ -34,7 +34,10 @@ builders = ["claude"]          # tried in this order
 
 [agents.claude]
 image = "squad-claude"         # built from ops/claude.Dockerfile
-model = "sonnet"
+model = "sonnet"               # for most tickets
+# effort = "medium"            # low, medium, high, xhigh or max; left out, the model's own default
+light = { model = "haiku" }    # for tickets with the label squad-light
+heavy = { model = "opus", effort = "medium" }   # for tickets with the label squad-heavy
 pay_with = "plan"              # "plan" (claude setup-token) or "api" (a Console key)
 key_file = "/etc/squad/claude.key"
 

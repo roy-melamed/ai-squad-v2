@@ -42,6 +42,7 @@ class Ticket:
     moved: tuple[int, str] = (0, "")  # the last change of status, and who made it
     said: int = 0       # the newest comment from someone on the list
     edited: int = 0     # their newest change to the title or description
+    level: str = "standard"   # from the labels squad-light and squad-heavy
 
 
 @dataclass(frozen=True)
@@ -167,6 +168,7 @@ class Jira:
         body = plain(fields.get("description")).strip()
         if said:
             body += "\n\nComments, oldest first:\n" + "\n".join(f"- {plain(c['body']).strip()}" for c in reversed(said))
+        level = next((name for name in ("heavy", "light") if f"{self.s.label}-{name}" in fields["labels"]), "standard")
         moved, edited = (0, ""), 0
         for change in history:
             for item in change["items"]:
@@ -177,7 +179,7 @@ class Jira:
         return Ticket(key, fields["summary"], body, fields["status"]["name"], (fields.get("parent") or {}).get("key", ""),
                       fields["issuetype"].get("hierarchyLevel") == 1, labelled, by, at,
                       int(history[-1]["id"]) if history else 0, problem, by in self.s.allowed, moved,
-                      max((int(c["id"]) for c in said), default=0), edited)
+                      max((int(c["id"]) for c in said), default=0), edited, level)
 
     def _history(self, key: str) -> list[dict]:
         changes, start = [], 0

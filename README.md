@@ -52,7 +52,7 @@ Only one process works with a `data` folder at a time, and a second one refuses 
 
 ## On the board
 
-You move and assign tickets, and never touch a label. "The squad" below is its Jira account.
+You move and assign tickets, and need no label. "The squad" below is its Jira account.
 
 | You do | Then the squad |
 | --- | --- |
@@ -74,6 +74,15 @@ If you move a ticket by hand while the squad works on it, it stays where you put
 A new round has a comment of its own, so a question stays on the ticket. The cost and time limits for one ticket count all its rounds.
 
 The labels `squad-working`, `squad-review`, `squad-blocked` and `squad-done` are the squad's own and only for searching. Adding `squad-ready` still starts a ticket at once, from any status.
+
+Two labels of your own can choose how strong a model a ticket gets. Add one before you hand the ticket over:
+
+| Label | For |
+| --- | --- |
+| `squad-light` | Small, clear changes. If the tests fail, the next try gets the standard model |
+| `squad-heavy` | Hard or wide changes |
+
+Without either, the ticket gets the standard model. The settings say which models these are.
 
 ## Add another provider
 

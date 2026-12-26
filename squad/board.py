@@ -91,6 +91,7 @@ class Board:
         if found.is_epic and not go_on and self.jira.children(key):
             state = "epic"
             self.store.set_note(f"epic:{key}", {"by": found.by, "at": found.at, "about": f"{found.title}\n{body}"})
+        self.store.set_note(f"level:{key}", found.level)
         if self.store.start_round(key, project.key, found.title, body, self.clock(), state, found.by, found.last, epic, go_on):
             log.info("%s picked up%s", key, " with its tickets" if state == "epic" else "")
 
@@ -156,6 +157,7 @@ class Board:
                 lines.append(f"{found.key} was not started: {found.problem}")
             else:
                 body = f"{found.body}\n\nThis ticket is one part of a larger piece of work. For context only:\n{given['about']}"
+                self.store.set_note(f"level:{found.key}", found.level)
                 self.store.start_round(found.key, project.key, found.title, body, self.clock(),
                                        person=epic["person"], mark=found.last, epic=key)
                 log.info("%s picked up for %s", found.key, key)

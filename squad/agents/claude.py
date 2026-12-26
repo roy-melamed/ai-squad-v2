@@ -31,7 +31,9 @@ class Claude:
     def __init__(self, name: str, settings: dict, docker):
         self.name, self.docker = name, docker
         self.image = settings.get("image", "squad-claude")
-        self.model = settings.get("model", "sonnet")
+        standard = {"model": settings.get("model", "sonnet"), "effort": settings.get("effort", "")}
+        self.levels = {"light": {"model": "haiku"} | settings.get("light", {}), "standard": standard,
+                       "heavy": {"model": "opus"} | settings.get("heavy", {})}
         self.key_file = settings["key_file"]
         # "plan": a token from `claude setup-token`, which uses the plan's limits.
         # "api": a key from the Claude Console, which is billed per use.
@@ -50,11 +52,13 @@ class Claude:
             raise Unavailable(f"{self.key_file} holds the other kind of key than pay_with says")
         return "" if key.startswith(right) else f"{self.key_file} doesn't start with {right}, as such keys do today"
 
-    def command(self, usd: float) -> list[str]:
+    def command(self, usd: float, level: str = "standard") -> list[str]:
+        choice = self.levels[level]
+        effort = ["--effort", choice["effort"]] if choice.get("effort") else []
         return ["claude", "-p", "--output-format", "stream-json", "--verbose",
                 "--restricted", "--strict-mcp-config", "--tools", "Read,Edit,Write,Glob,Grep",
                 "--permission-mode", "acceptEdits", "--permission-prompts", "none",
-                "--no-session-persistence", "--model", self.model,
+                "--no-session-persistence", "--model", choice["model"], *effort,
                 "--max-budget-usd", f"{usd:.2f}", "--json-schema", json.dumps(ANSWER)]
 
     def run(self, task: Task, cancel: threading.Event) -> Result:
@@ -65,7 +69,7 @@ class Claude:
                    "-e", self.variable, "-e", "HOME=/tmp", "-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
                    *self.options, self.image]
         with prompt.open("rb") as stdin:
-            done = self.docker.run(self.docker.name("agent", task.name), options, self.command(task.usd), task.seconds,
+            done = self.docker.run(self.docker.name("agent", task.name), options, self.command(task.usd, task.level), task.seconds,
                                    stdin, {self.variable: secret(self.key_file)}, cancel)
         if done.timed_out:
             return Result(Outcome.TIMEOUT, f"Claude was still working after {task.seconds / 60:.0f} minutes")
