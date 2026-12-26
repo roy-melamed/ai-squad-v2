@@ -1,8 +1,8 @@
 """The squad itself: which tickets start, what happens next, and what to do when it goes wrong.
 
-    labelled in Jira -> build -> test -> publish -> review -> merged or closed
-                          ^________|                  (a person decides)
-                       tests failed
+    handed over in Jira -> build -> test -> publish -> review -> merged or closed
+                             ^________|                  (a person decides)
+                          tests failed
 
 Every step reads its input from the database and writes its result there, so
 the process can die at any line and another one carries on. Any step can also
@@ -22,6 +22,7 @@ from pathlib import Path
 
 from . import http, report
 from .agents import Outcome, Task
+from .board import Board
 from .config import Config, Project, secret
 from .errors import LostClaim, NeedsPerson, Rejected, Stopping, Unavailable
 from .repo import Repo
@@ -30,6 +31,7 @@ from .store import ACTIVE, Store
 log = logging.getLogger("squad")
 
 QUIET_WAIT = 10 * 60         # shorter waits than this aren't worth a line in Jira
+MERGE_WAIT = 3600            # how long GitHub may take to allow an approved merge
 TELL_AFTER = 5               # failed looks in a row before someone is alerted
 SIGN_OF_LIFE = 3600          # how often the status ticket is renewed
 GIVE_UP_TELLING = 50         # about a day of trying to update a ticket that is finished anyway
@@ -41,6 +43,7 @@ class Engine:
         self.config, self.store, self.jira, self.github = config, store, jira, github
         self.sandbox, self.agents, self.clock = sandbox, agents, clock
         self.stop = stop or threading.Event()
+        self.board = Board(config, store, jira, github, clock, self.alert)
         self.steps = {"build": self._build, "test": self._test, "publish": self._publish}
 
     # Looking for work
@@ -50,21 +53,23 @@ class Engine:
         self.store.set_note("last_poll", self.clock())
         try:
             self.jira.sign_in()
-            keys = self.jira.labelled(self.config.projects)
+            hits = self.jira.handed(self.config.projects)
             self._look_ok("jira")
         except (Unavailable, Rejected) as error:
             self._look_failed("jira", error)
-            keys = []
-        for key in keys:
-            self._one_by_one(self._consider, key)
+            hits = []
+        for hit in hits:
+            self._one_by_one(self.board.consider, hit.key, hit)
         for ticket in self.store.tickets():
             if ticket["state"] == "review" and ticket["pr_number"]:
-                self._one_by_one(self._follow, ticket["key"])
+                self._one_by_one(self._follow, ticket["key"], ticket)
+            elif ticket["state"] == "epic" and ticket["project"] in self.config.projects:
+                self._one_by_one(self.board.lead, ticket["key"], ticket)
 
-    def _one_by_one(self, look, key: str) -> None:
+    def _one_by_one(self, look, key: str, what) -> None:
         """One odd ticket must not hold up the others."""
         try:
-            look(key)
+            look(what)
             self._look_ok(key)
         except Unavailable as error:  # the ticket stays exactly as it is
             self._look_failed(key, error)
@@ -72,26 +77,46 @@ class Engine:
             log.error("%s: %s", key, traceback.format_exc())
             self.alert(f"odd:{key}", f"{key} can't be read: {error!r}")
 
-    def _consider(self, key: str) -> None:
-        row = self.store.ticket(key)
-        if row and row["state"] in ACTIVE or key == self.config.jira.status_ticket:
-            return
-        found = self.jira.read(key)
-        if not found:
-            return  # search was behind: the label is already gone
-        if found.problem:
-            self.alert(f"not started:{key}", f"{key} was not started: {found.problem}")
-            return
-        if self.store.start_round(key, key.rsplit("-", 1)[0], found.title, found.body, self.clock()):
-            log.info("%s picked up", key)
+    def _follow(self, ticket) -> None:
+        """See whether the pull request was merged or closed, and merge it if a person approved that in Jira.
 
-    def _follow(self, key: str) -> None:
-        """See whether a person merged or closed the pull request. If we can't tell, nothing happens."""
-        ticket = self.store.ticket(key)
-        project = self.config.projects.get(ticket["project"])
-        state = self.github.pull_state(project.repo, ticket["pr_number"]) if project else "open"
-        if state in ("merged", "closed"):
-            self.store.settle(key, state, self.clock())
+        If we can't tell, nothing happens.
+        """
+        key, project = ticket["key"], self.config.projects.get(ticket["project"])
+        if not project:
+            return
+        pull = self.github.pull(project.repo, ticket["pr_number"])
+        if pull["state"] == "open" and ticket["approved"] and project.merge_on_approval:
+            if not self._merge(ticket, project, pull):
+                return
+            pull = {"state": "merged"}
+        if pull["state"] != "open":
+            # An epic goes last, so that a crash halfway leaves something to continue from.
+            parts = [part for part in self.store.part_of(key) if part["state"] == "review"]
+            if all([self.store.change(part["key"], "review", self.clock(), state=pull["state"], untold=1) for part in parts]):
+                self.store.change(key, "review", self.clock(), state=pull["state"], untold=1)
+
+    def _merge(self, ticket, project, pull) -> bool:
+        """Merge exactly what the squad tested and a person approved. Anything else goes back to that person."""
+        key, why = ticket["key"], None
+        if pull["head"] != ticket["commit_sha"]:
+            why = "the pull request holds a commit that the squad didn't test"
+        elif pull["base"] != project.base:
+            why = f"the pull request now goes into {pull['base']} instead of {project.base}"
+        elif pull["merging"] in ("clean", "has_hooks"):
+            try:
+                self.github.merge(project.repo, ticket["pr_number"], ticket["commit_sha"])
+                log.info("%s merged into %s, approved in Jira", key, project.base)
+                return True
+            except Rejected as error:
+                why = f"GitHub refused: {error}"
+        elif pull["merging"] == "dirty":
+            why = f"it conflicts with newer work on {project.base}"
+        elif self.clock() - ticket["approved"] > MERGE_WAIT:
+            why = "a check on GitHub failed or didn't finish, or GitHub wants another approval"
+        if why and self.store.change(key, "review", self.clock(), approved=None, reason=why, untold=1):
+            log.info("%s was approved but not merged: %s", key, why)
+        return False
 
     # Doing the work
 
@@ -203,7 +228,9 @@ class Engine:
     def _build(self, ticket, project: Project, lost) -> None:
         repo = self._repo(project)
         if not ticket["base_sha"]:
-            ticket = self.store.save(ticket, base_sha=repo.fetch())
+            before = [part for part in self.store.part_of(ticket["epic"]) if part["state"] == "review"] if ticket["epic"] else []
+            root = before[-1]["root_sha"] if before else repo.fetch()  # the parts of an epic build on each other
+            ticket = self.store.save(ticket, base_sha=before[-1]["commit_sha"] if before else root, root_sha=root)
         base = ticket["base_sha"]
         self._check_base(ticket, project, repo, lost)
         agent = self._choose_agent(ticket)
@@ -254,7 +281,7 @@ class Engine:
 
     def _check_base(self, ticket, project, repo, lost) -> None:
         """If the tests already fail without us, say so before spending anything."""
-        note = f"base:{project.key}:{ticket['base_sha']}:{project.image}:{project.test}"
+        note = self._passed(project, ticket["base_sha"])
         if self.store.note(note):
             return
         check = self._run_tests(ticket, project, repo, ticket["base_sha"], lost)
@@ -262,6 +289,9 @@ class Engine:
             self.store.save(ticket, feedback=check.output[-4000:])
             raise NeedsPerson(f"the project's tests already fail on {project.base}, before any change")
         self.store.set_note(note, True)
+
+    def _passed(self, project, commit: str) -> str:
+        return f"base:{project.key}:{commit}:{project.image}:{project.test}"
 
     def _choose_agent(self, ticket):
         refused = json.loads(ticket["refused"])
@@ -355,6 +385,7 @@ class Engine:
         repo = self._repo(project)
         check = self._run_tests(ticket, project, repo, ticket["commit_sha"], lost)
         if not check.code and not check.timed_out:
+            self.store.set_note(self._passed(project, ticket["commit_sha"]), True)
             self.store.save(ticket, state="publish", feedback=None,
                             tests=f"`{project.test}` passed in {check.seconds:.0f} s, run by the squad with no network")
             return
@@ -366,8 +397,10 @@ class Engine:
         self.store.save(ticket, state="build", feedback=feedback, fixes=ticket["fixes"] + 1)
 
     def _run_tests(self, ticket, project, repo, commit, lost):
-        with self._files(repo, ticket, ticket["base_sha"]) as folder:
-            image = self.sandbox.prepare(project, ticket["base_sha"], folder, lost)
+        # Setup has a network, so it only ever sees the base branch and never an agent's work.
+        root = ticket["root_sha"] or ticket["base_sha"]
+        with self._files(repo, ticket, root) as folder:
+            image = self.sandbox.prepare(project, root, folder, lost)
         with self._files(repo, ticket, commit) as folder:
             return self.sandbox.test(image, project, folder, ticket["key"],
                                      self.config.limits.minutes_per_test * 60, lost)
@@ -375,15 +408,23 @@ class Engine:
     # Step 3: a pull request
 
     def _publish(self, ticket, project: Project, lost) -> None:
-        branch = f"squad/{ticket['key']}" + (f"-{ticket['round']}" if ticket["round"] > 1 else "")
-        self._once(ticket, "push", lambda: None, lambda: self._repo(project).push(ticket["commit_sha"], branch))
+        whole = self.store.ticket(ticket["epic"]) if ticket["epic"] else ticket
+        branch = whole["branch"] or f"squad/{whole['key']}" + (f"-{whole['round']}" if whole["round"] > 1 else "")
+        after = ticket["base_sha"] if ticket["base_sha"] != ticket["root_sha"] else None
+        self._once(ticket, "push", lambda: None, lambda: self._repo(project).push(ticket["commit_sha"], branch, after))
+        if ticket["epic"]:
+            self.store.save(ticket, state="review", top_sha=ticket["commit_sha"], reason=None, untold=1)
+            log.info("%s ready, as a part of %s", ticket["key"], ticket["epic"])
+            return
+        body = report.pull_body(ticket, self.store.spent(ticket, parts=True), self.config.jira.link(ticket["key"]))
         pull = self._once(
             ticket, "pull request", lambda: self.github.find_pull(project.repo, branch),
             lambda: self.github.open_pull(project.repo, branch, project.base,
-                                          report.quiet(f"{ticket['key']}: {ticket['title']}")[:250],
-                                          report.pull_body(ticket, self.store.spent(ticket),
-                                                           self.config.jira.link(ticket["key"]))))
-        self.store.save(ticket, state="review", pr_url=pull["url"], pr_number=pull["number"], untold=1)
+                                          report.quiet(f"{ticket['key']}: {ticket['title']}")[:250], body))
+        if ticket["pr_number"]:  # another round on the same pull request
+            self.github.edit_pull(project.repo, pull["number"], body)
+        self.store.save(ticket, state="review", pr_url=pull["url"], pr_number=pull["number"], branch=branch,
+                        top_sha=ticket["commit_sha"], reason=None, untold=1)
         log.info("%s ready for review: %s", ticket["key"], pull["url"])
 
     def _once(self, ticket, name: str, find, do):
@@ -404,19 +445,25 @@ class Engine:
     # Telling people
 
     def _tell(self, ticket) -> None:
-        """Make the label and this round's comment match the database."""
+        """Make the ticket's label, comment, status and person match the database."""
         state = {"review": "review", "blocked": "blocked", "merged": "done", "closed": ""}.get(ticket["state"], "working")
         try:
+            place, target, approve = self.board.look(ticket)
             self.jira.show(ticket["key"], state, remove_ready=state == "working")
-            self._write_comment(ticket)
+            ticket = self._write_comment(ticket, approve)
+            ticket = self.board.put(ticket, place, target)  # last, so whoever gets it finds the report there
         except Rejected as error:  # keep trying, slowly: the work itself is safe in the database
             raise Unavailable(f"Jira refused the squad's report. {error}") from None
         self.store.save(ticket, untold=0)
 
-    def _write_comment(self, ticket) -> None:
-        key, lines = ticket["key"], report.jira_comment(ticket, self.store.spent(ticket), self.jira.ready)
+    def _write_comment(self, ticket, approve: str | None = None):
+        key, project = ticket["key"], self.config.projects.get(ticket["project"])
+        merges = project and project.merge_on_approval
+        after = ("The squad merges it as soon as GitHub allows." if merges else "Merge the pull request to finish.") \
+            if ticket["approved"] else self.board.next_step(project, approve) if project else ""
+        lines = report.jira_comment(ticket, self.store.spent(ticket, parts=True), self.jira.name, after)
         title = self.jira.title(key, ticket["round"])
-        self.store.save(ticket, comment_id=self.jira.put_comment(key, title, lines, ticket["comment_id"]))
+        return self.store.save(ticket, comment_id=self.jira.put_comment(key, title, lines, ticket["comment_id"]))
 
     def sign_of_life(self, running: bool = True) -> None:
         """Renew one comment on the status ticket every hour. When it gets old, the squad has stopped."""

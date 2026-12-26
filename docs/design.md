@@ -2,23 +2,23 @@
 
 ## The pass mark
 
-A Jira ticket nobody has set up gets the label `squad-ready` and becomes a tested pull request into `stage`, with no settings changed.
+A Jira ticket nobody has set up is assigned to the squad and becomes a tested pull request into `stage`, with no settings changed.
 
 `tests/test_engine.py`, class `PassMark`, is that sentence as a test. `tests/test_containers.py` repeats it with real containers and the real Claude Code program.
 
 ## How a ticket travels
 
 ```
-labelled in Jira -> build -> test -> publish -> review -> merged or closed
-                      ^________|                  (a person decides)
-                   tests failed
+handed over in Jira -> build -> test -> publish -> review -> merged or closed
+                         ^________|                  (a person decides)
+                      tests failed
 ```
 
-1. **Pick up.** Once a minute the service searches Jira for the label. Then it reads the ticket itself, because Jira's search can lag, and reads the ticket's history to see who added the label.
+1. **Pick up.** Once a minute the service searches Jira for tickets assigned to its account. Then it reads the ticket itself, because Jira's search can lag, and reads the ticket's history to see who assigned it.
 2. **Build.** The agent gets a plain copy of the project and changes files.
 3. **Test.** The service runs the project's own tests on exactly that change. If they fail, the output goes back to the agent, twice at most.
 4. **Publish.** The service pushes one commit and opens one pull request.
-5. **Report.** One Jira comment for each round, edited in place, says what changed, how to try it, what the tests said and what it cost.
+5. **Report.** One Jira comment for each round, edited in place, says what changed, how to try it, what the tests said and what it cost. The ticket moves to review and is assigned to the person who handed it over.
 
 ## Decisions worth explaining
 
@@ -30,13 +30,23 @@ labelled in Jira -> build -> test -> publish -> review -> merged or closed
 
 **"Could not check" is not "check failed".** `errors.Unavailable` means that we don't know. The service waits and looks again, and the ticket stays where it is. The earlier version mixed the two up and pulled finished tickets out of review.
 
-**Labels, never statuses.** The service changes only `squad-` labels and its own comment, so it can't move a ticket out of anyone's review.
+**The board is the whole conversation.** People assign, move and comment, as they would with a colleague. The status says how far a ticket is, and the person on it says whose turn it is. The first version of this service changed only labels, to stay out of people's way, but then nothing moved on the board and people had to know the labels.
+
+**The squad moves a ticket only from where it put it.** It remembers the status it last set. If the ticket is somewhere else, a person moved it, and it stays there. A new round may move it from anywhere, because a person asked for that, and so may a merge, because that is a fact.
+
+**An approval is two changes by one person on the list, after the review began.** The status went to Approved and the ticket went to the squad. The service checks both in the ticket's history. When it gives a ticket to someone it first records the newest change it knows, so an older approval never counts and an answer that arrives during a crash isn't lost.
+
+**Merging is off until someone turns it on.** Then an approval merges exactly the tested commit, into `base` only, and never into `main`. GitHub gets the commit with the request and refuses if the pull request holds another one.
+
+**An epic is one branch and one pull request.** Its tickets are built one after the other, each on top of the last, because later tickets usually need the earlier ones. A person reviews the result once. A ticket that stops with a question holds the ones after it. Setup still runs on the base branch alone, so no agent's work ever runs with a network.
+
+**Two quiet minutes first.** A ticket can be assigned before its text is finished, or a moment before it is moved to Approved. So a ticket has to be left alone for two minutes before a round starts. An approval needs no wait.
 
 **Write down, look, then act.** Before a push or a pull request the service records what it is about to do. After a crash it looks for the result first. The tests kill the service at each of its writes and expect exactly one pull request.
 
 **A claim that expires.** A worker owns a ticket for two minutes and keeps renewing. If it dies, the claim runs out and another worker continues. Every write names the claim, so a worker that was only slow can't overwrite its successor.
 
-**Money is set aside first.** Each call is recorded with its cost limit before it starts. If the real cost never arrives, the limit counts as spent. A ticket's limit covers all its rounds, so adding the label again never resets it.
+**Money is set aside first.** Each call is recorded with its cost limit before it starts. If the real cost never arrives, the limit counts as spent. A ticket's limit covers all its rounds, so handing it over again never resets it.
 
 **A question stays with its answer.** Each round has its own comment, so a question isn't overwritten by the next report. The next round's prompt repeats the question, because an answer may only say "yes".
 
@@ -55,6 +65,9 @@ labelled in Jira -> build -> test -> publish -> review -> merged or closed
 | Something else stops a container | Not counted as a failed test. Waits and runs it again |
 | Jira or GitHub unreachable | Waits 1, 2, 4 and up to 30 minutes. Alerts after 5 failures |
 | Jira key that can only read | `squad check` finds it by sending empty writes to ticket number 0, which can't exist. During work, the log shows Jira's answer |
+| Jira refuses to move or assign a ticket | The work goes on, and an alert says what was refused |
+| A board without a fitting status | The ticket stays where it is. `squad check` says which one is missing |
+| Approved, but GitHub can't merge | Waits up to an hour for checks. Then, or at once for a conflict or an untested commit, the ticket goes back to the person with the reason |
 | Dead Jira key | Noticed by a sign-in check, because Jira's search answers a dead key with an empty list |
 | The service crashes | systemd starts it again after 10 seconds, then more and more slowly, up to 10 minutes |
 | The service itself stops | The hourly comment on the status ticket gets old. `squad health` fails, for a check on the same server |
@@ -72,6 +85,7 @@ Read on 24 December 2026.
 - [Jira search](https://developer.atlassian.com/cloud/jira/platform/search-and-reconcile/): `/search` is gone, and `/search/jql` may lag behind recent changes.
 
 - [systemd services](https://freedesktop.org/software/systemd/man/255/systemd.service.html): `RestartSteps` and `RestartMaxDelaySec` slow down restarts. With `KillMode=mixed` only the squad gets the stop signal, so Docker's client isn't cut off first.
+- [Jira scopes](https://developer.atlassian.com/cloud/jira/platform/scopes-for-oauth-2-3LO-and-forge-apps/): `write:jira-work` covers creating and editing issues. The documentation doesn't name moving and assigning one by one, so `squad check` proves them.
 - [Scoped Jira keys](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/): they last a year at most.
 
 ## Also worth knowing
@@ -79,4 +93,4 @@ Read on 24 December 2026.
 - The project's tests run on the base branch first. If they already fail there, no money is spent.
 - Dependencies are installed from trusted code, and the tests then run without a network.
 - A limit for all tickets together over 24 hours.
-- Review by a second provider and merging to `stage` are not built yet. A person reviews and merges. When review comes, it gets a bot of its own, separate from the one that publishes.
+- Review by a second provider is not built yet. A person reviews. When review by a provider comes, it gets a bot of its own, separate from the one that publishes.

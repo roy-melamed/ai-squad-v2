@@ -61,10 +61,18 @@ class GitHub:
         except Rejected as error:
             raise NeedsPerson(f"GitHub would not open the pull request. {error}") from None
 
-    def pull_state(self, repo: str, number: int) -> str:
-        """open, merged or closed."""
-        pull = self._call("GET", repo, f"pulls/{number}")
-        return "merged" if pull.get("merged") else pull["state"]
+    def edit_pull(self, repo: str, number: int, body: str) -> None:
+        self._call("PATCH", repo, f"pulls/{number}", {"body": body})
+
+    def pull(self, repo: str, number: int) -> dict:
+        """Its state (open, merged or closed), what it holds, where it goes, and GitHub's word on merging it."""
+        raw = self._call("GET", repo, f"pulls/{number}")
+        return {"state": "merged" if raw.get("merged") else raw["state"], "head": raw["head"]["sha"],
+                "base": raw["base"]["ref"], "merging": raw.get("mergeable_state") or "unknown"}
+
+    def merge(self, repo: str, number: int, commit: str) -> None:
+        """Merge exactly this commit. GitHub refuses if the pull request holds another one by now."""
+        self._call("PUT", repo, f"pulls/{number}/merge", {"sha": commit, "merge_method": "merge"})
 
 
 def _look(method: str, url: str, headers: dict, body=None):

@@ -7,7 +7,7 @@ import unittest
 
 from squad.__main__ import check
 from squad.agents.claude import Claude
-from tests.fakes import ScriptedAgent, writes
+from tests.fakes import BOT, STRANGER, ScriptedAgent, writes
 from tests.test_engine import GOOD, Case
 
 
@@ -30,10 +30,12 @@ class Check(Case):
     def test_all_well_and_nothing_changed(self):
         before = json.dumps(self.jira.issues)
         code, out = self.check()
-        self.assertEqual((code, out.count("ok  "), len(out.splitlines())), (0, 7, 7), out)
+        self.assertEqual((code, out.count("ok  "), len(out.splitlines())), (0, 8, 9), out)
+        self.assertIn("starts first: nothing", out)
         self.assertEqual(json.dumps(self.jira.issues), before)
         written = {path for method, path in self.jira.requests if method != "GET"}
-        self.assertEqual(written, {"/rest/api/3/issue/DEMO-0", "/rest/api/3/issue/DEMO-0/comment"}, "no real ticket is written to")
+        self.assertEqual(written, {"/rest/api/3/issue/DEMO-0" + end for end in ("", "/comment", "/transitions", "/assignee")},
+                         "no real ticket is written to")
 
     def test_a_key_that_can_only_read(self):
         self.jira.read_only = True
@@ -49,6 +51,22 @@ class Check(Case):
         code, out = self.check()
         self.assertEqual(code, 1)
         self.assertIn("lacks ADD_COMMENTS in DEMO", out)
+
+    def test_a_board_without_the_statuses(self):
+        self.jira.board = ["To Do", "In Progress", "In Review", "Done"]
+        code, out = self.check()
+        self.assertEqual(code, 0)
+        self.assertLine("UNSURE", "board DEMO", out)
+        self.assertIn("no status for approved (until then, you approve by merging the pull request)", out)
+
+    def test_it_names_what_would_start(self):
+        self.jira.assign("DEMO-1", BOT)
+        self.jira.add("DEMO-2", "Second", "text")
+        self.jira.label("DEMO-2")
+        self.jira.add("DEMO-3", "Theirs", "text", by=STRANGER, person=BOT)
+        self.jira.add("DEMO-4", "Under way", "text", person=BOT)
+        self.jira.move("DEMO-4", "In Progress")
+        self.assertIn("starts first: DEMO-1, DEMO-2\n", self.check()[1])
 
     def test_what_jira_does_not_show_is_not_called_ok(self):
         self.jira.fail("GET", "mypermissions", 401)
