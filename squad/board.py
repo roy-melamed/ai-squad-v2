@@ -46,7 +46,7 @@ class Board:
         if not hit.labelled:
             if not waits and not project.is_("todo", hit.status) or not self._settled(hit, project, state):
                 return
-        found = self.jira.read(key, row["mark"] if row else 0)
+        found = self.jira.read(key, row["mark"] if row else 0, again=state == "merged" and project.agent_review)
         if not found or not found.labelled and not waits and not project.is_("todo", found.status):
             return self._seen(hit)
         above = self.store.ticket(found.parent) if found.parent else None
@@ -59,7 +59,7 @@ class Board:
             else:
                 log.info("%s was not started: %s", key, found.problem)
             return self._seen(hit)
-        if above and state != "blocked":  # its turn comes with the epic
+        if above and state != "blocked" and not (state == "merged" and project.agent_review):  # its turn comes with the epic
             return self._seen(hit)
         self._start(found, row, project, above["key"] if above else None)
 
@@ -91,11 +91,11 @@ class Board:
         key, state, body, go_on = found.key, "build", found.body, False
         if row and row["pr_number"] and row["state"] in ("review", "blocked"):
             go_on = self.github.pull(project.repo, row["pr_number"])["state"] == "open"
-        epic = None if go_on else epic
+        epic = None if go_on and not project.agent_review else epic
         if found.is_epic:
             children = [] if go_on else self.jira.children(key)
-            if project.agent_review and row and row["state"] in ("review", "blocked"):  # a comment on merged work
-                children = [hit for hit in children if project.is_("todo", hit.status)]
+            if project.agent_review and row and not any(self._unfinished(hit, project) for hit in children):
+                children = []  # a comment on work that is all merged is one more piece of work
             state = "epic" if children else "build"
             self.store.set_note(f"epic:{key}", {"by": found.by, "at": found.at, "about": f"{found.title}\n{body}"})
         self.store.set_note(f"level:{key}", found.level)
@@ -163,12 +163,18 @@ class Board:
         for hit in self.jira.children(key):
             row = self.store.ticket(hit.key)
             state = row["state"] if row and row["epic"] == key else None
-            if state in ACTIVE or state == "blocked":
+            if state == "blocked" and project.agent_review and not self._unfinished(hit, project):
+                over = over or not project.is_("dropped", hit.status)  # a person settled it
+            elif state in ACTIVE or state == "blocked":
                 busy = True
                 lines.append(f"{hit.key}: {'needs you' if state == 'blocked' else 'in work'}")
             elif state == "merging":
                 busy = True
                 lines.append(f"{hit.key}: approved by the reviewing agent, about to be merged")
+            elif state == "merged" and project.agent_review and project.is_("todo", hit.status) and hit.status != row["stands"]:
+                busy = True
+                lines.append(f"{hit.key}: was merged and then moved back to {hit.status}. It starts again once it is assigned "
+                             f"to {self.jira.name}")
             elif state == "merged" and project.agent_review:
                 over = True
                 lines.append(f"{hit.key}: merged")
@@ -210,6 +216,10 @@ class Board:
         text = "\n".join(lines) or "None of its tickets is waiting to be done, so there is nothing to start."
         if text != epic["summary"]:
             self.store.change(key, "epic", self.clock(), summary=text, untold=1)
+
+    @staticmethod
+    def _unfinished(hit: Hit, project) -> bool:
+        return not hit.over and not project.is_("done", hit.status) and not project.is_("dropped", hit.status)
 
     # Moving things
 

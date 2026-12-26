@@ -34,9 +34,10 @@ def jira_comment(ticket, spent: dict, squad: str, next_step: str, parts=()) -> l
             ("Tests", ticket["tests"]), review, ("Files", ticket["files"])] if ticket["summary"] else []
     if state == "review" and not ticket["pr_number"] and not ticket["epic"]:
         lines = ["All of this is reviewed, merged and ready for your approval.", next_step, pull, *work]
+        room = min(700, 5000 // max(len(parts), 1))  # Jira takes about 32,000 characters
         for part in parts:
             lines += [(part["key"], part["title"], part["pr_url"]),
-                      "\n".join(f"{name}: {(text or '-')[:700]}" for name, text in (
+                      "\n".join(f"{name}: {(text or '-')[:room]}" for name, text in (
                           ("What changed", part["summary"]), ("How to try it", part["how_to_try"]), ("Tests", part["tests"]),
                           ("Review", json.loads(part["verdict"] or '{"text": ""}')["text"])))]
     elif state == "check":
@@ -128,7 +129,8 @@ def prompt(ticket, project, feedback: str, asked: dict[str, str]) -> str:
                   json.dumps(verdict["text"], ensure_ascii=False)]
     elif ticket["pr_number"] and not ticket["verdict"]:
         parts.append("An earlier version of this change is already in the folder, and a person reviewed it. The newest "
-                     "comments on the ticket say what to change in it. Leave the rest as it is.")
+                     "comments on the ticket say what to change in it. Leave the rest as it is."
+                     + (" If they ask for no change, change nothing and return status done." if project.agent_review else ""))
     elif ticket["epic"]:
         parts.append("The tickets before this one, for the same larger piece of work, are already in the folder.")
     if feedback:

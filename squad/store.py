@@ -88,7 +88,7 @@ class Store:
         fresh = ("commit_sha=NULL, trees='[]', feedback=NULL, fixes=0, refused='{}', "
                  "summary=NULL, how_to_try=NULL, tests=NULL, files=NULL, stands=NULL, handed=NULL, approved=NULL, verdict=NULL, "
                  "reason=NULL, misses=0, wait_until=0, claim=NULL, claim_until=0, untold=1, comment_id=NULL, ")
-        fresh += "base_sha=top_sha" if go_on else \
+        fresh += "base_sha=top_sha, root_sha=NULL" if go_on else \
             "base_sha=NULL, root_sha=NULL, top_sha=NULL, branch=NULL, pr_url=NULL, pr_number=NULL"
         return bool(self._run(
             "INSERT INTO tickets (key, project, round, state, title, body, created, person, mark, epic) "

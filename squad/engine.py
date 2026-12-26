@@ -74,7 +74,7 @@ class Engine:
         for hit in hits:
             self._one_by_one(self.board.consider, hit.key, hit)
         for ticket in self.store.tickets():
-            if ticket["state"] in ("review", "merging") and ticket["pr_number"]:
+            if ticket["state"] in ("review", "merging", "blocked") and ticket["pr_number"]:
                 self._one_by_one(self._follow, ticket["key"], ticket)
             elif self._is_evidence(ticket) and ticket["project"] in self.config.projects:
                 self._one_by_one(self.board.accepted, ticket["key"], ticket)
@@ -99,10 +99,15 @@ class Engine:
         If we can't tell, nothing happens.
         """
         key, state, project = ticket["key"], ticket["state"], self.config.projects.get(ticket["project"])
-        if not project:
+        if not project or state == "blocked" and not project.agent_review:
             return
         pull = self.github.pull(project.repo, ticket["pr_number"])
-        if pull["state"] == "open" and state == "review" and project.agent_review:  # from before that was switched on
+        if state == "blocked" and pull["state"] != "merged":  # a person can settle it by merging
+            return
+        verdict = self._verdict(ticket)
+        reviewed = ticket["approved"] and verdict.get("good") is True and verdict["commit"] == ticket["commit_sha"]
+        # Never reviewed: from before that was switched on, or closed for a moment when its turn came.
+        if pull["state"] == "open" and project.agent_review and not (state == "merging" and reviewed):
             self.store.change(key, state, self.clock(), state="check", approved=None, reason=None, stands=None, untold=1)
             return
         if pull["state"] == "open" and ticket["approved"] and (state == "merging" or project.merge_on_approval):
@@ -140,6 +145,8 @@ class Engine:
                 log.info("%s merged into %s", key, project.base)
                 return True
             except Rejected as error:
+                if ticket["state"] == "merging" and error.status in (405, 409) and self.clock() - ticket["approved"] <= MERGE_WAIT:
+                    return False  # the base branch just moved, for one. Look again
                 why = f"GitHub refused: {error}"
         elif ticket["state"] == "merging" and pull["merging"] in ("behind", "dirty") \
                 and self.clock() - ticket["approved"] <= MERGE_WAIT:
@@ -269,6 +276,8 @@ class Engine:
                 if ticket["epic"] and not project.agent_review else []
             root = before[-1]["root_sha"] if before else repo.fetch()  # the parts of an epic build on each other
             ticket = self.store.save(ticket, base_sha=before[-1]["commit_sha"] if before else root, root_sha=root)
+        elif not ticket["root_sha"]:  # another round on an open pull request
+            ticket = self.store.save(ticket, root_sha=repo.common(ticket["base_sha"], repo.fetch()))
         base = ticket["base_sha"]
         self._check_base(ticket, project, repo, lost)
         agent = self._choose_agent(ticket)
@@ -298,13 +307,21 @@ class Engine:
             commit, tree, left_out = repo.commit(folder, base, message)
         except Unavailable as error:  # trying again would pay for the same work again
             raise NeedsPerson(f"the change could not be recorded: {error}") from None
-        self._inspect(ticket, project, repo, commit, tree, result, said)
+        again, changed = self._verdict(ticket), True
+        if project.agent_review and ticket["pr_number"] and not repo.changes(base, commit):
+            # Nothing to change in what is already published, so the reviewing agent looks at that again.
+            if self._shows_a_key(said):
+                raise NeedsPerson("the agent's report contains one of the squad's own keys")
+            commit, changed = base, False
+        else:
+            self._inspect(ticket, project, repo, commit, tree, result, said)
+        whole = again or not changed
         # After a review the reports still describe the whole change, not only the last repair.
-        again = self._verdict(ticket)
         self.store.save(ticket, state="test", commit_sha=commit, trees=json.dumps(json.loads(ticket["trees"]) + [tree]),
                         summary=f"{ticket['summary']}\nAfter the review: {result.text}" if again else result.text,
                         how_to_try=result.how_to_try or (ticket["how_to_try"] if again else ""),
-                        files=report.files_line(repo.changes(ticket["root_sha"] if again else base, commit), left_out))
+                        files=report.files_line(repo.changes(ticket["root_sha"] if whole else base, commit), left_out),
+                        verdict=json.dumps(again | {"commit": None}) if again else None)
 
     def _call(self, ticket, agent, task: Task, lost):
         """One paid call to an agent, written down before and after."""
@@ -494,9 +511,9 @@ class Engine:
     # Step 4, where agent_review is on: another agent reviews it, with a bot of its own
 
     def _check(self, ticket, project: Project, lost) -> None:
-        verdict, commit, now = self._verdict(ticket), ticket["commit_sha"], self.clock()
+        verdict, commit = self._verdict(ticket), ticket["commit_sha"]
         if self.github.pull(project.repo, ticket["pr_number"])["state"] != "open":  # a person was faster
-            self.store.save(ticket, state="merging", approved=now)
+            self.store.save(ticket, state="merging")  # without an approval: opened again, it comes back here
             return
         if verdict.get("commit") != commit:
             result = self._ask_reviewer(ticket, project, lost)
@@ -506,11 +523,11 @@ class Engine:
                        "objections": verdict.get("objections", 0) + (result.approved is not True)}
             ticket = self.store.save(ticket, verdict=json.dumps(verdict))  # before it is posted, so it is paid for once
         good, args = verdict["good"], (project.repo, ticket["pr_number"], commit, verdict["good"])
-        self._once(ticket, f"review {commit}", lambda: self.reviewer.find_review(*args),
+        self._once(ticket, f"review {commit} {good}", lambda: self.reviewer.find_review(*args),
                    lambda: self.reviewer.add_review(*args, report.quiet(verdict["text"])))
         log.info("%s %s by the reviewing agent", ticket["key"], "approved" if good else "sent back")
         if good:
-            self.store.save(ticket, state="merging", approved=now, reason=None, untold=1)
+            self.store.save(ticket, state="merging", approved=self.clock(), reason=None, untold=1)
         elif verdict["objections"] > self.config.limits.review_rounds:
             raise NeedsPerson(f"the reviewing agent still objects after {verdict['objections'] - 1} attempts to settle it: {verdict['text']}")
         else:
@@ -518,7 +535,8 @@ class Engine:
 
     def _ask_reviewer(self, ticket, project, lost):
         repo, agent = self._repo(project), self._choose_agent(ticket)
-        patch = repo.patch(ticket["root_sha"], ticket["commit_sha"])
+        patch = repo.patch(ticket["root_sha"] or ticket["base_sha"], ticket["commit_sha"])
+        patch = patch.encode("utf-8", "surrogateescape").decode("utf-8", "replace")  # pictures and old encodings
         if len(patch) > REVIEWABLE:
             raise NeedsPerson(f"the change is too large for one review ({len(patch)} characters). Split the ticket")
         usd, seconds = self._allowance(ticket)

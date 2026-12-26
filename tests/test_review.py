@@ -179,6 +179,83 @@ class OneTicket(ReviewCase):
         self.assertEqual((self.verdicts(), self.jira.at("DEMO-1")[0]), (["APPROVED"], "Done"))
 
 
+    def test_a_pull_request_closed_for_a_moment_is_still_reviewed(self):
+        engine = self.squad([writes(GOOD)])
+        self.github.strict, check = False, engine.steps["check"]
+
+        def blink(*args):
+            self.github.pulls[0]["state"] = "closed"
+            check(*args)
+            self.github.pulls[0]["state"] = "open"
+            engine.steps["check"] = check
+        engine.steps["check"] = blink
+        self.start(engine)
+        self.assertEqual((self.verdicts(), self.github.pulls[0]["merged"]), (["APPROVED"], True))
+
+    def test_a_blocked_review_can_be_asked_for_again(self):
+        engine = self.squad([writes(GOOD), writes({})], [ends(Outcome.TIMEOUT, "slow"), says(True)])
+        self.start(engine)
+        self.assertEqual(self.row(engine)["state"], "blocked")
+        self.jira.comment("DEMO-1", ROY, "Review it again")
+        self.start(engine)
+        self.assertEqual((self.verdicts(), self.row(engine)["state"]), (["APPROVED"], "merged"))
+
+    def test_a_builder_that_disagrees_and_a_reviewer_that_gives_in(self):
+        engine = self.squad([writes(GOOD), writes({})], [says(False, "Hm."), says(True)])
+        self.start(engine)
+        self.assertEqual((self.verdicts(), self.row(engine)["state"]), (["CHANGES_REQUESTED", "APPROVED"], "merged"))
+
+    def test_a_person_merges_a_blocked_one(self):
+        engine = self.squad([writes(GOOD)], [ends(Outcome.TIMEOUT, "slow")])
+        self.start(engine)
+        self.github.pulls[0] |= {"state": "closed", "merged": True}
+        self.go(engine, looks=2)
+        self.assertEqual((self.row(engine)["state"], self.jira.at("DEMO-1")[0]), ("merged", "Done"))
+
+    def test_github_refuses_a_merge_once(self):
+        engine = self.squad([writes(GOOD)])
+        self.github.fail("PUT", "merge", 405, "before")
+        self.start(engine)
+        self.assertEqual(self.row(engine)["state"], "merging")
+        self.github.failures = []
+        self.go(engine, looks=2)
+        self.assertEqual(self.row(engine)["state"], "merged")
+
+    def test_a_round_after_a_failed_update_reviews_only_its_own_change(self):
+        def first(task, cancel):
+            self.newer({"other.py": "x = 1\n", "test_other.py": "import unittest, os\nclass T(unittest.TestCase):\n"
+                        "    def test_it(self):\n        self.assertFalse(os.path.exists('sub.py') and not os.path.exists('fix'))\n"})
+            return says(True)(task, cancel)
+        engine = self.squad([writes(GOOD), ends(Outcome.QUESTION, "How?"), writes({"fix": "f"})], [first, says(True)])
+        self.start(engine)
+        self.assertEqual(self.row(engine)["state"], "blocked")
+        self.jira.comment("DEMO-1", ROY, "Add fix")
+        self.start(engine)
+        self.assertEqual(self.row(engine)["state"], "merged")
+        for task in engine.agents["critic"].tasks:
+            self.assertNotIn("other.py", task.prompt)
+
+    def test_a_change_that_is_not_utf8(self):
+        def picture(task, cancel):
+            (task.folder / "a.png").write_bytes(b"\x89PNG\xff\xfe\n")
+            return writes(GOOD)(task, cancel)
+        engine = self.squad([picture])
+        self.start(engine)
+        self.assertEqual(self.row(engine)["state"], "merged")
+        engine.agents["critic"].tasks[0].prompt.encode()
+
+    def test_a_merged_ticket_moved_back_with_a_comment(self):
+        engine = self.squad([writes(GOOD), writes({"n.txt": "n"})])
+        self.start(engine)
+        self.go(engine, looks=3)
+        self.assertEqual(len(engine.agents["one"].tasks), 1)
+        self.jira.comment("DEMO-1", ROY, "Add n")
+        self.jira.move("DEMO-1", "To Do", ROY)
+        self.wait(engine)
+        self.go(engine, looks=4)
+        self.assertEqual((self.stage("n.txt"), self.jira.at("DEMO-1")[0]), ("n", "Done"))
+
+
 class Epics(ReviewCase):
     def setUp(self):
         super().setUp()
@@ -256,6 +333,48 @@ class Epics(ReviewCase):
         self.github.strict = True
         self.start(engine, "DEMO-11", looks=8)
         self.assertEqual(self.jira.at("DEMO-10"), ("Evidence Review", ROY))
+
+    def test_a_blocked_ticket_that_continues_stays_in_its_epic(self):
+        engine = self.squad([writes(GOOD), writes({}), writes(MORE)], [ends(Outcome.TIMEOUT, "slow"), says(True)])
+        self.start(engine, "DEMO-10")
+        self.assertEqual(self.jira.at("DEMO-11")[1], ROY)
+        self.jira.comment("DEMO-11", ROY, "Review it again")
+        self.start(engine, "DEMO-11", looks=8)
+        self.assertEqual(self.jira.at("DEMO-10"), ("Evidence Review", ROY))
+        self.assertIn("DEMO-11: Subtraction", self.report("DEMO-10"))
+
+    def test_a_blocked_ticket_that_a_person_drops_or_merges(self):
+        for how in ("merge", "move"):
+            with self.subTest(how=how):
+                self.tearDown()
+                self.doCleanups()
+                self.setUp()
+                engine = self.squad([writes(GOOD), writes({"n.txt": "n"})], [ends(Outcome.TIMEOUT, "slow"), says(True)])
+                self.start(engine, "DEMO-10")
+                if how == "merge":
+                    self.github.pulls[0] |= {"state": "closed", "merged": True}
+                else:
+                    self.jira.move("DEMO-11", "Done", ROY)
+                self.go(engine, looks=8)
+                self.assertEqual((self.jira.at("DEMO-12")[0], self.jira.at("DEMO-10")), ("Done", ("Evidence Review", ROY)))
+
+    def test_a_comment_on_an_epic_that_was_already_approved(self):
+        engine = self.done(writes({"note.txt": "more"}))
+        self.jira.move("DEMO-10", "Approved", ROY)
+        self.go(engine, looks=2)
+        self.jira.move("DEMO-10", "To Do", ROY)
+        self.jira.comment("DEMO-10", ROY, "Add a note")
+        self.start(engine, "DEMO-10", looks=5)
+        self.assertEqual((self.stage("note.txt"), self.jira.at("DEMO-10")), ("more", ("Evidence Review", ROY)))
+
+    def test_a_large_epic_fits_in_one_comment(self):
+        from squad import report
+        long = "x" * 4000
+        part = {"key": "DEMO-1", "title": "t", "pr_url": "u", "summary": long, "how_to_try": long, "tests": long,
+                "verdict": json.dumps({"text": long})}
+        epic = dict.fromkeys(("pr_url", "pr_number", "epic", "verdict", "summary", "how_to_try", "tests", "files")) | {"state": "review"}
+        lines = report.jira_comment(epic, {"runs": 0}, "Agents", "Next.", [part] * 40)
+        self.assertLess(sum(len(line if isinstance(line, str) else "".join(line)) for line in lines), 25_000)
 
     def test_a_crash_at_many_writes(self):
         self.crash(2)

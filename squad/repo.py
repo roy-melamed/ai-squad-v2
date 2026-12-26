@@ -93,9 +93,13 @@ class Repo:
             left_out = self._git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", index=index, work=folder)
         return self._git("commit-tree", tree, "-p", parent, text=message).strip(), tree, left_out.split("\0")[:-1]
 
+    def common(self, one: str, other: str) -> str:
+        """The newest commit that both build on."""
+        return self._git("merge-base", one, other).strip()
+
     def merge(self, commit: str, other: str, message: str) -> str | None:
         """Bring other into commit, as a new commit. None if they conflict, and commit itself if it has other already."""
-        if self._git("merge-base", commit, other).strip() == other:
+        if self.common(commit, other) == other:
             return commit
         # Exit code 1 means a conflict. Then the files in question follow the tree, one on each line.
         tree, *conflicts = self._git("merge-tree", "--write-tree", "--no-messages", "--name-only", commit, other,

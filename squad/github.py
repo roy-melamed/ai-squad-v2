@@ -72,11 +72,10 @@ class GitHub:
 
     def find_review(self, repo: str, number: int, commit: str, good: bool) -> dict | None:
         """Our own review of exactly this commit, if it is already there."""
-        for review in self._call("GET", repo, f"pulls/{number}/reviews?per_page=100"):
-            if review["commit_id"] == commit and review["state"] == ("APPROVED" if good else "CHANGES_REQUESTED") \
-                    and _signature(commit) in (review.get("body") or ""):
-                return {"id": review["id"]}
-        return None
+        ours = [review for review in self._call("GET", repo, f"pulls/{number}/reviews?per_page=100")
+                if review["commit_id"] == commit and _signature(commit) in (review.get("body") or "")]
+        same = ours and ours[-1]["state"] == ("APPROVED" if good else "CHANGES_REQUESTED")  # only the last one counts
+        return {"id": ours[-1]["id"]} if same else None
 
     def add_review(self, repo: str, number: int, commit: str, good: bool, text: str) -> dict:
         try:
