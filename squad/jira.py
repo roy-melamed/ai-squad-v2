@@ -137,10 +137,12 @@ class Jira:
     def children(self, epic: str) -> list[Hit]:
         return [self._hit(issue) for issue in self._search(f'parent = "{epic}" ORDER BY created ASC')]
 
-    def read(self, key: str, after: int = 0, given: tuple[str, str] | None = None) -> Ticket | None:
+    def read(self, key: str, after: int = 0, given: tuple[str, str] | None = None,
+             again: bool = False) -> Ticket | None:
         """The ticket as it is now, or None if nobody has handed it over since the change numbered after.
 
         The parts of an epic are handed over with the epic: given then says by whom and when.
+        With again, the ticket is finished and still ours, so moving it back hands it over too.
         """
         fields = self._call("GET", f"issue/{quote(key)}?fields=summary,description,labels,creator,created,status,"
                                    "assignee,issuetype,parent")["fields"]
@@ -158,6 +160,10 @@ class Jira:
                 if creator not in self.s.allowed and _time(fields["created"]) > _time(at) else "")
         else:
             by, at, number = self._handed_over(history, labelled, creator, fields["created"])
+            back = next((c for c in reversed(history) if any(i["field"] == "status" for i in c["items"])), None)
+            if again and not labelled and (number <= after or by == self.me) and back and int(back["id"]) > max(after, number) \
+                    and _who(back.get("author")) in self.s.allowed:
+                by, at, number = _who(back["author"]), back["created"], int(back["id"])
             if not labelled and (by == self.me or number <= after and (number or after)):
                 return None  # the squad did that itself, or has already dealt with it
             problem = self._changed_since(history, at, number) if by in self.s.allowed else \
@@ -216,6 +222,14 @@ class Jira:
         return int(history[-1]["id"]) if history else 0, any(
             int(change["id"]) > since and _who(change.get("author")) != self.me
             and any(item["field"] == "assignee" for item in change["items"]) for change in history)
+
+    def last_move(self, key: str) -> tuple[int, str, int]:
+        """The number of the last change of status, who made it, and the number of the newest change of any kind."""
+        number, who, history = 0, "", self._history(key)
+        for change in history:
+            if any(item["field"] == "status" for item in change["items"]):
+                number, who = int(change["id"]), _who(change.get("author"))
+        return number, who, int(history[-1]["id"]) if history else 0
 
     def place(self, key: str) -> Place:
         issue = self._call("GET", f"issue/{quote(key)}?fields=status,assignee&expand=transitions")

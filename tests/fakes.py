@@ -228,6 +228,7 @@ class FakeGitHub(Server):
     def __init__(self, folder: Path, files: dict[str, str]):
         super().__init__()
         self.root, self.pulls, self.app = folder, [], None
+        self.reviews, self.strict = [], False  # strict: merge only what a review approved and what holds all of the base
         seed = folder / "seed"
         seed.mkdir(parents=True)
         git(seed, "init", "-q", "-b", "stage")
@@ -253,7 +254,8 @@ class FakeGitHub(Server):
         ok = "application/json"
         if self.app and (parts.path.endswith("/installation") or parts.path.startswith("/app/")):
             return self.app(request, parts.path, body)
-        assert request.headers["Authorization"] == "Bearer github-token-1234"
+        review = parts.path.endswith("/reviews")
+        assert request.headers["Authorization"] == f"Bearer {'review' if review else 'github'}-token-1234"
         path = parts.path.removeprefix("/repos/roy/demo/")
         if path == "pulls" and request.command == "GET":
             branch = parse_qs(parts.query)["head"][0].removeprefix("roy:")
@@ -268,6 +270,19 @@ class FakeGitHub(Server):
             return 201, self.pulls[-1], ok
         pull = self.pulls[int(path.split("/")[1]) - 1]
         now = pull | {"head": {"sha": git(self.bare, "rev-parse", pull["head"])}, "base": {"ref": pull["base"]}}
+        if review:
+            mine = [r for r in self.reviews if r["pull"] == pull["number"]]
+            if request.command == "GET":
+                return 200, mine, ok
+            data = json.loads(body)
+            state = {"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED"}[data["event"]]
+            self.reviews.append(data | {"id": len(self.reviews) + 1, "pull": pull["number"], "state": state})
+            return 200, self.reviews[-1], ok
+        if self.strict and pull["state"] == "open":
+            last = next((r for r in reversed(self.reviews) if r["pull"] == pull["number"]), {})
+            behind = git(self.bare, "rev-list", "--count", f"{pull['head']}..{pull['base']}") != "0"
+            pull["mergeable_state"] = now["mergeable_state"] = "behind" if behind else "clean" \
+                if (last.get("state"), last.get("commit_id")) == ("APPROVED", now["head"]["sha"]) else "blocked"
         if path.endswith("/merge"):
             data = json.loads(body)
             if pull["mergeable_state"] not in ("clean", "unstable", "has_hooks"):
@@ -275,6 +290,8 @@ class FakeGitHub(Server):
             if data["sha"] != now["head"]["sha"]:
                 return 409, {"message": "Head branch was modified. Review and try the merge again."}, ok
             pull |= {"state": "closed", "merged": True}
+            if self.strict:  # it holds all of the base, so moving the base there is the merge
+                git(self.bare, "update-ref", f"refs/heads/{pull['base']}", data["sha"])
             return 200, {"merged": True}, ok
         if request.command == "PATCH":
             pull |= json.loads(body)
@@ -314,6 +331,14 @@ def writes(files: dict[str, str], cost=0.25, **more):
             (task.folder / name).parent.mkdir(parents=True, exist_ok=True)
             (task.folder / name).write_text(text)
         return Result(Outcome.DONE, "Did what the ticket asks.", "Run it and look.", cost_usd=cost, **more)
+    return move
+
+
+def says(good, text="I read all of it.", cost=0.1):
+    """A reviewing agent's answer."""
+    def move(task, cancel):
+        assert task.review
+        return Result(Outcome.DONE, text, cost_usd=cost, approved=good)
     return move
 
 

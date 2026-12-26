@@ -614,7 +614,7 @@ class Epics(BoardCase):
         print(f"killed at {kills} different writes of an epic")
 
 
-del Case, BoardCase
+del Case
 
 
 if __name__ == "__main__":

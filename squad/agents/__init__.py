@@ -35,6 +35,7 @@ class Task:
     usd: float
     seconds: float
     level: str = "standard"   # how hard the work is: one of LEVELS. The connector picks the model
+    review: bool = False     # only look, and return DONE with approved set and the reasons as text
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,7 @@ class Result:
     delete: tuple[str, ...] = field(default=())   # files the agent wants removed
     cost_usd: float | None = None                 # None when the provider didn't say
     retry_at: float | None = None
+    approved: bool | None = None                  # only for a review
 
 
 class Agent(Protocol):
