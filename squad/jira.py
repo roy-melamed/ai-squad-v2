@@ -20,6 +20,7 @@ class Ticket:
     title: str
     body: str           # description plus comments, from allowed people only
     problem: str = ""   # why this ticket may not start
+    level: str = "standard"   # from the labels squad-light and squad-heavy
 
 
 class Jira:
@@ -102,7 +103,8 @@ class Jira:
         body = plain(fields.get("description")).strip()
         if said:
             body += "\n\nComments, oldest first:\n" + "\n".join(f"- {text.strip()}" for text in said)
-        return Ticket(key, fields["summary"], body, problem)
+        level = next((name for name in ("heavy", "light") if f"{self.s.label}-{name}" in fields["labels"]), "standard")
+        return Ticket(key, fields["summary"], body, problem, level)
 
     def _history(self, key: str) -> list[dict]:
         changes, start = [], 0

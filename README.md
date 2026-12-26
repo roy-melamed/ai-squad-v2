@@ -59,6 +59,15 @@ Only one process works with a `data` folder at a time, and a second one refuses 
 | `squad-blocked` | It needs you. The comment says why |
 | `squad-done` | You merged the pull request |
 
+Two more labels choose how strong a model the ticket gets. Add one before `squad-ready`:
+
+| Label | For |
+| --- | --- |
+| `squad-light` | Small, clear changes. If the tests fail, the next try gets the standard model |
+| `squad-heavy` | Hard or wide changes |
+
+Without either, the ticket gets the standard model. The settings say which models these are.
+
 To continue a blocked ticket, answer in a comment or edit the ticket, then add `squad-ready` again. That starts a new round from the current `stage`, with a comment of its own, so the question stays on the ticket. The next round gets the question together with your answer. The cost and time limits for one ticket count all its rounds. Adding it while the squad is working also asks for another round, after this one.
 
 ## Add another provider

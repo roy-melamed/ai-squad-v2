@@ -12,6 +12,9 @@ from pathlib import Path
 from typing import Protocol
 
 
+LEVELS = ("light", "standard", "heavy")
+
+
 class Outcome(Enum):
     DONE = "done"            # files were changed as asked
     QUESTION = "question"    # the ticket leaves something open; text holds the question
@@ -31,6 +34,7 @@ class Task:
     folder: Path             # a plain copy of the project; changes are made in place
     usd: float
     seconds: float
+    level: str = "standard"   # how hard the work is: one of LEVELS. The connector picks the model
 
 
 @dataclass(frozen=True)

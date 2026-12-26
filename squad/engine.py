@@ -82,6 +82,7 @@ class Engine:
         if found.problem:
             self.alert(f"not started:{key}", f"{key} was not started: {found.problem}")
             return
+        self.store.set_note(f"level:{key}", found.level)
         if self.store.start_round(key, key.rsplit("-", 1)[0], found.title, found.body, self.clock()):
             log.info("%s picked up", key)
 
@@ -216,13 +217,14 @@ class Engine:
 
     def _run_agent(self, ticket, project, repo, agent, folder, usd, seconds, lost) -> None:
         base = ticket["base_sha"]
-        task = Task(f"{ticket['key']}", report.prompt(ticket, project, ticket["feedback"], self._asked(ticket)), folder, usd, seconds)
+        task = Task(f"{ticket['key']}", report.prompt(ticket, project, ticket["feedback"], self._asked(ticket)),
+                    folder, usd, seconds, self._level(ticket))
         run = self.store.run_started(ticket, agent.name, usd, self.config.limits.usd_per_day, self.clock())
         if run is None:
             why = f"the squad reached its limit of ${self.config.limits.usd_per_day:.2f} in 24 hours"
             self.alert("day", why)
             raise Paused(self.clock() + 3600, why)
-        log.info("%s run %d with %s, at most $%.2f", ticket["key"], run, agent.name, usd)
+        log.info("%s run %d with %s (%s), at most $%.2f", ticket["key"], run, agent.name, task.level, usd)
         try:
             result = agent.run(task, lost)
         except Unavailable:
@@ -274,6 +276,11 @@ class Engine:
                 return self.agents[name]
         first = min(willing, key=lambda name: pauses[name]["until"])
         raise Paused(pauses[first]["until"], pauses[first]["why"])
+
+    def _level(self, ticket) -> str:
+        """How strong a model the ticket gets. If light work fails its tests, it wasn't that light."""
+        level = self.store.note(f"level:{ticket['key']}") or "standard"
+        return "standard" if level == "light" and ticket["fixes"] else level
 
     def _allowance(self, ticket) -> tuple[float, float]:
         """What this run may cost, in dollars and seconds."""

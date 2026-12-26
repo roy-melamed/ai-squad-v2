@@ -40,6 +40,8 @@ labelled in Jira -> build -> test -> publish -> review -> merged or closed
 
 **A question stays with its answer.** Each round has its own comment, so a question isn't overwritten by the next report. The next round's prompt repeats the question, because an answer may only say "yes".
 
+**The ticket says how hard the work is, the settings say which model that means.** Whoever writes the ticket knows the work best, so a label picks light, standard or heavy. The engine passes on only that word, so another provider can map it to its own models.
+
 **Any provider.** `squad/agents/__init__.py` is the whole contract: a task goes in, and one of nine outcomes comes out. The engine never mentions Claude.
 
 ## When something goes wrong
