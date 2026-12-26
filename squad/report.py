@@ -33,7 +33,8 @@ def jira_comment(ticket, spent: dict, squad: str, next_step: str, parts=()) -> l
     work = [("What changed", ticket["summary"]), ("How to try it", ticket["how_to_try"] or "The agent gave no steps."),
             ("Tests", ticket["tests"]), review, ("Files", ticket["files"])] if ticket["summary"] else []
     if state == "review" and not ticket["pr_number"] and not ticket["epic"]:
-        lines = ["All of this is reviewed, merged and ready for your approval.", next_step, pull, *work]
+        lines = ["The work on this is finished and ready for your approval.", next_step,
+                 ("Not merged by the squad", ticket["reason"]) if ticket["reason"] else None, pull, *work]
         room = min(700, 5000 // max(len(parts), 1))  # Jira takes about 32,000 characters
         for part in parts:
             lines += [(part["key"], part["title"], part["pr_url"]),

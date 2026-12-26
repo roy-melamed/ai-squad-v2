@@ -102,8 +102,8 @@ class Engine:
         if not project or state == "blocked" and not project.agent_review:
             return
         pull = self.github.pull(project.repo, ticket["pr_number"])
-        if state == "blocked" and pull["state"] != "merged":  # a person can settle it by merging
-            return
+        if state == "blocked" and (pull["state"] != "merged" or self.jira.read(key, ticket["mark"])):
+            return  # a person can settle it by merging, unless they also asked for another round
         verdict = self._verdict(ticket)
         reviewed = ticket["approved"] and verdict.get("good") is True and verdict["commit"] == ticket["commit_sha"]
         # Never reviewed: from before that was switched on, or closed for a moment when its turn came.
@@ -316,10 +316,11 @@ class Engine:
         else:
             self._inspect(ticket, project, repo, commit, tree, result, said)
         whole = again or not changed
+        summary = f"{ticket['summary']}\nAfter the review: {result.text}" if again else result.text
         # After a review the reports still describe the whole change, not only the last repair.
         self.store.save(ticket, state="test", commit_sha=commit, trees=json.dumps(json.loads(ticket["trees"]) + [tree]),
-                        summary=f"{ticket['summary']}\nAfter the review: {result.text}" if again else result.text,
-                        how_to_try=result.how_to_try or (ticket["how_to_try"] if again else ""),
+                        summary=summary if changed else ticket["summary"] or result.text,
+                        how_to_try=result.how_to_try if changed and result.how_to_try or not whole else ticket["how_to_try"],
                         files=report.files_line(repo.changes(ticket["root_sha"] if whole else base, commit), left_out),
                         verdict=json.dumps(again | {"commit": None}) if again else None)
 

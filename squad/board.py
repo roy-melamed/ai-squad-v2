@@ -61,6 +61,11 @@ class Board:
             return self._seen(hit)
         if above and state != "blocked" and not (state == "merged" and project.agent_review):  # its turn comes with the epic
             return self._seen(hit)
+        epic = self.store.ticket(row["epic"]) if row and row["epic"] and project.agent_review else None
+        if epic and epic["state"] == "review" and not epic["pr_number"]:  # so the epic isn't ready for its person after all
+            if not self.store.change(epic["key"], "review", self.clock(), state="epic", handed=None, untold=1):
+                return
+            above = epic
         self._start(found, row, project, above["key"] if above else None)
 
     def would_start(self, hit: Hit) -> bool:
@@ -94,7 +99,7 @@ class Board:
         epic = None if go_on and not project.agent_review else epic
         if found.is_epic:
             children = [] if go_on else self.jira.children(key)
-            if project.agent_review and row and not any(self._unfinished(hit, project) for hit in children):
+            if project.agent_review and row and not any(self._to_do(hit, key, project) for hit in children):
                 children = []  # a comment on work that is all merged is one more piece of work
             state = "epic" if children else "build"
             self.store.set_note(f"epic:{key}", {"by": found.by, "at": found.at, "about": f"{found.title}\n{body}"})
@@ -159,12 +164,13 @@ class Board:
     def lead(self, epic) -> None:
         """Start an epic's next ticket, or finish the epic when all of them are ready."""
         key, project, given = epic["key"], self._project(epic["key"]), self.store.note(f"epic:{epic['key']}")
-        lines, following, busy, ready, over = [], None, False, [], False
+        lines, following, busy, ready, over, others = [], None, False, [], False, []
         for hit in self.jira.children(key):
             row = self.store.ticket(hit.key)
             state = row["state"] if row and row["epic"] == key else None
             if state == "blocked" and project.agent_review and not self._unfinished(hit, project):
-                over = over or not project.is_("dropped", hit.status)  # a person settled it
+                over = True  # a person settled it
+                others.append(f"{hit.key} ({hit.status})")
             elif state in ACTIVE or state == "blocked":
                 busy = True
                 lines.append(f"{hit.key}: {'needs you' if state == 'blocked' else 'in work'}")
@@ -187,8 +193,9 @@ class Board:
             elif not hit.over and not project.is_("done", hit.status) and not project.is_("dropped", hit.status):
                 busy = True
                 lines.append(f"{hit.key}: not with the squad, it is in {hit.status}")
-            else:
-                over = over or not project.is_("dropped", hit.status)
+            elif not project.is_("dropped", hit.status):
+                over = True
+                others.append(f"{hit.key} ({hit.status})")
         if following and not busy:
             found = self.jira.read(following.key, given=(given["by"], given["at"]))
             if found.problem:
@@ -201,7 +208,8 @@ class Board:
                                        person=epic["person"], mark=found.last, epic=key)
                 log.info("%s picked up for %s", found.key, key)
         elif project.agent_review and over and not ready and not busy:
-            self.store.change(key, "epic", self.clock(), state="review", summary=None, reason=None, untold=1)
+            self.store.change(key, "epic", self.clock(), state="review", summary=None, untold=1,
+                              reason=", ".join(others) or None)
             log.info("%s is all merged and waits for a person", key)
             return
         elif ready and not busy:
@@ -216,6 +224,12 @@ class Board:
         text = "\n".join(lines) or "None of its tickets is waiting to be done, so there is nothing to start."
         if text != epic["summary"]:
             self.store.change(key, "epic", self.clock(), summary=text, untold=1)
+
+    def _to_do(self, hit: Hit, epic: str, project) -> bool:
+        """Whether an epic still has to wait for this ticket. What is merged is finished, unless a person moved it back."""
+        row = self.store.ticket(hit.key)
+        merged = row and row["epic"] == epic and row["state"] == "merged" and not project.is_("todo", hit.status)
+        return not merged and self._unfinished(hit, project)
 
     @staticmethod
     def _unfinished(hit: Hit, project) -> bool:

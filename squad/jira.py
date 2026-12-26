@@ -161,7 +161,7 @@ class Jira:
         else:
             by, at, number = self._handed_over(history, labelled, creator, fields["created"])
             back = next((c for c in reversed(history) if any(i["field"] == "status" for i in c["items"])), None)
-            if again and not labelled and number <= after and back and int(back["id"]) > after \
+            if again and not labelled and (number <= after or by == self.me) and back and int(back["id"]) > max(after, number) \
                     and _who(back.get("author")) in self.s.allowed:
                 by, at, number = _who(back["author"]), back["created"], int(back["id"])
             if not labelled and (by == self.me or number <= after and (number or after)):
