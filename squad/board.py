@@ -11,6 +11,10 @@ the squad's account, and it comes back assigned to them when it needs them:
 
 An epic with tickets in it is one piece of work: its tickets are built one after
 the other on one branch, and only the epic comes back for review.
+
+With agent_review on, a person is asked only about epics. An agent reviews each
+ticket's pull request and the squad merges it. An epic comes back when all of
+it is merged, with the evidence, and moving it to approved finishes it.
 """
 
 import logging
@@ -36,7 +40,7 @@ class Board:
         """Look at one ticket from the search and do what its owner asks for, if anything."""
         key, row, project = hit.key, self.store.ticket(hit.key), self._project(hit.key)
         state = row["state"] if row else None
-        if state in ACTIVE or state == "epic" or key == self.config.jira.status_ticket:
+        if state in ACTIVE or state in ("epic", "merging") or key == self.config.jira.status_ticket:
             return
         waits = state in ("review", "blocked")  # for a person
         if not hit.labelled:
@@ -88,8 +92,11 @@ class Board:
         if row and row["pr_number"] and row["state"] in ("review", "blocked"):
             go_on = self.github.pull(project.repo, row["pr_number"])["state"] == "open"
         epic = None if go_on else epic
-        if found.is_epic and not go_on and self.jira.children(key):
-            state = "epic"
+        if found.is_epic:
+            children = [] if go_on else self.jira.children(key)
+            if project.agent_review and row and row["state"] in ("review", "blocked"):  # a comment on merged work
+                children = [hit for hit in children if project.is_("todo", hit.status)]
+            state = "epic" if children else "build"
             self.store.set_note(f"epic:{key}", {"by": found.by, "at": found.at, "about": f"{found.title}\n{body}"})
         self.store.set_note(f"level:{key}", found.level)
         if self.store.start_round(key, project.key, found.title, body, self.clock(), state, found.by, found.last, epic, go_on):
@@ -100,22 +107,36 @@ class Board:
     def _reviewed(self, found: Ticket, row, project) -> bool:
         """A ticket in review came back. True if that is dealt with, False to start another round."""
         key = found.key
-        if row["epic"] or not row["pr_number"]:
+        if row["epic"]:
             self._give_back(found, row, f"This ticket is part of {row['epic']}. Please approve or comment there.")
             return True
-        if self.github.pull(project.repo, row["pr_number"])["state"] != "open":
+        evidence = not row["pr_number"]  # an epic whose work is all merged
+        if not evidence and self.github.pull(project.repo, row["pr_number"])["state"] != "open":
             return True  # merged or closed by now, which is noticed separately
         number, who = found.moved
         if project.is_("approved", found.status) and found.trusted and number > row["mark"] and who in self.config.jira.allowed:
-            if self.store.change(key, "review", self.clock(), approved=self.clock(), stands=found.status,
+            if self.store.change(key, "review", self.clock(), state="merged" if evidence else "review",
+                                 approved=self.clock(), stands=found.status,
                                  reason=None, mark=found.last, untold=1):
                 log.info("%s approved", key)
             return True
         if found.labelled or not found.trusted or found.edited > row["mark"] or found.said > int(row["comment_id"] or 0):
             return False
         self._give_back(found, row, "This came back without an approval and without a comment, so nothing was done. "
-                                    + self.next_step(project, "Approved" if project.merge_on_approval else None))
+                                    + (self.evidence_step("Approved") if evidence else
+                                       self.next_step(project, "Approved" if project.merge_on_approval else None)))
         return True
+
+    def accepted(self, epic) -> None:
+        """See whether a person approved an epic's evidence. Moving it is enough, nobody has to assign it."""
+        key, project = epic["key"], self._project(epic["key"])
+        status = self.jira.place(key).status
+        if not project.is_("approved", status) and not project.is_("done", status):
+            return
+        number, who, last = self.jira.last_move(key)
+        if number > epic["mark"] and who in self.config.jira.allowed and self.store.change(
+                key, "review", self.clock(), state="merged", approved=self.clock(), stands=status, mark=last, untold=1):
+            log.info("%s approved", key)
 
     def _give_back(self, found: Ticket, row, text: str) -> None:
         # The mark goes first. If a write fails, we stay silent rather than say it again every minute.
@@ -129,18 +150,28 @@ class Board:
             if project.merge_on_approval and approved else "merge the pull request, and the squad finishes the ticket"
         return f"If it's good, {good}. To change something, write it in a comment and assign it to {self.jira.name}."
 
+    def evidence_step(self, approved: str | None) -> str:
+        return (f"If it's good, move it to {approved or 'Done'}. To change something, write it in a comment and "
+                f"assign it to {self.jira.name}.")
+
     # An epic and its tickets
 
     def lead(self, epic) -> None:
         """Start an epic's next ticket, or finish the epic when all of them are ready."""
         key, project, given = epic["key"], self._project(epic["key"]), self.store.note(f"epic:{epic['key']}")
-        lines, following, busy, ready = [], None, False, []
+        lines, following, busy, ready, over = [], None, False, [], False
         for hit in self.jira.children(key):
             row = self.store.ticket(hit.key)
             state = row["state"] if row and row["epic"] == key else None
             if state in ACTIVE or state == "blocked":
                 busy = True
                 lines.append(f"{hit.key}: {'needs you' if state == 'blocked' else 'in work'}")
+            elif state == "merging":
+                busy = True
+                lines.append(f"{hit.key}: approved by the reviewing agent, about to be merged")
+            elif state == "merged" and project.agent_review:
+                over = True
+                lines.append(f"{hit.key}: merged")
             elif state == "review":
                 ready.append(row)
                 lines.append(f"{hit.key}: ready")
@@ -150,6 +181,8 @@ class Board:
             elif not hit.over and not project.is_("done", hit.status) and not project.is_("dropped", hit.status):
                 busy = True
                 lines.append(f"{hit.key}: not with the squad, it is in {hit.status}")
+            else:
+                over = over or not project.is_("dropped", hit.status)
         if following and not busy:
             found = self.jira.read(following.key, given=(given["by"], given["at"]))
             if found.problem:
@@ -161,6 +194,10 @@ class Board:
                 self.store.start_round(found.key, project.key, found.title, body, self.clock(),
                                        person=epic["person"], mark=found.last, epic=key)
                 log.info("%s picked up for %s", found.key, key)
+        elif project.agent_review and over and not ready and not busy:
+            self.store.change(key, "epic", self.clock(), state="review", summary=None, reason=None, untold=1)
+            log.info("%s is all merged and waits for a person", key)
+            return
         elif ready and not busy:
             ready.sort(key=lambda row: row["created"])
             top = ready[-1]
@@ -187,6 +224,8 @@ class Board:
         there = [place.status, *place.moves]
         role = "working" if state in ACTIVE or state == "epic" else \
             {"review": "ready" if part else "review", "merged": "done", "closed": "todo"}.get(state)
+        if state in ("check", "merging"):
+            role = "ready"
         if state == "review" and ticket["approved"]:
             role = None  # it stays where the person put it, until it is merged
         target = project.pick(role, there) if role else None

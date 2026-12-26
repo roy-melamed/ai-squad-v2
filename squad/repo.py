@@ -28,7 +28,8 @@ class Repo:
     def __init__(self, folder: Path, url: str, key, base: str):
         self.git_dir, self.url, self._key, self.base = folder, url, key, base
 
-    def _git(self, *args: str, online: bool = False, work: Path | None = None, index: str = "", text: str = ""):
+    def _git(self, *args: str, online: bool = False, work: Path | None = None, index: str = "", text: str = "",
+             fine: tuple[int, ...] = (0,)):
         env = {"PATH": os.environ["PATH"], "HOME": "/nonexistent", "GIT_DIR": str(self.git_dir),
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
                "GIT_AUTHOR_NAME": "AI squad", "GIT_AUTHOR_EMAIL": "ai-squad@users.noreply.github.com",
@@ -47,7 +48,7 @@ class Repo:
                                   cwd=work or self.git_dir.parent)
         except subprocess.TimeoutExpired:
             raise Unavailable(f"git {args[0]} took more than 5 minutes") from None
-        if done.returncode:
+        if done.returncode not in fine:
             message = done.stderr.decode("utf-8", "replace").strip()[-300:]
             if "remote rejected" in message:
                 raise NeedsPerson(f"GitHub refused the branch: {message}")
@@ -91,6 +92,17 @@ class Repo:
             tree = self._git("write-tree", index=index).strip()
             left_out = self._git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", index=index, work=folder)
         return self._git("commit-tree", tree, "-p", parent, text=message).strip(), tree, left_out.split("\0")[:-1]
+
+    def merge(self, commit: str, other: str, message: str) -> str | None:
+        """Bring other into commit, as a new commit. None if they conflict, and commit itself if it has other already."""
+        if self._git("merge-base", commit, other).strip() == other:
+            return commit
+        # Exit code 1 means a conflict. Then the files in question follow the tree, one on each line.
+        tree, *conflicts = self._git("merge-tree", "--write-tree", "--no-messages", "--name-only", commit, other,
+                                     fine=(0, 1)).split()
+        if conflicts:
+            return None
+        return self._git("commit-tree", tree, "-p", commit, "-p", other, text=message).strip()
 
     def tree(self, commit: str) -> str:
         return self._git("rev-parse", f"{commit}^{{tree}}").strip()

@@ -217,6 +217,14 @@ class Jira:
             int(change["id"]) > since and _who(change.get("author")) != self.me
             and any(item["field"] == "assignee" for item in change["items"]) for change in history)
 
+    def last_move(self, key: str) -> tuple[int, str, int]:
+        """The number of the last change of status, who made it, and the number of the newest change of any kind."""
+        number, who, history = 0, "", self._history(key)
+        for change in history:
+            if any(item["field"] == "status" for item in change["items"]):
+                number, who = int(change["id"]), _who(change.get("author"))
+        return number, who, int(history[-1]["id"]) if history else 0
+
     def place(self, key: str) -> Place:
         issue = self._call("GET", f"issue/{quote(key)}?fields=status,assignee&expand=transitions")
         status = issue["fields"]["status"]

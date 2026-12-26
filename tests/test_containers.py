@@ -209,6 +209,16 @@ class RealClaudeCode(Containers):
         self.assertNotIn("agent-token-1234", said)
         self.assertEqual(list((self.folder / "ask" / "files").iterdir()), [])
 
+    def test_a_reviewer_can_read_and_change_nothing(self):
+        model = FakeModel("work", [("Read", {"file_path": "/work/calc.py"}), ("Write", {"file_path": "/work/new.py", "content": "x"}),
+                                   ("StructuredOutput", {"verdict": "approve", "reasons": "Read it."})])
+        folder = self.files(calc_py="x = 41\n")
+        result = self.claude(model).run(Task(self.name, "Review it.", folder, 1.0, 60, review=True), threading.Event())
+        self.assertEqual((result.outcome, result.approved, result.text), (Outcome.DONE, True, "Read it."))
+        self.assertFalse({tool["name"] for tool in model.requests[0]["tools"]} & {"Edit", "Write", "Bash"})
+        self.assertIn("x = 41", str(model.requests[-1]["messages"]))
+        self.assertEqual([file.name for file in folder.iterdir()], ["calc.py"])
+
     def test_a_usage_limit_comes_with_its_reset_time(self):
         resets = int(time.time()) + 7200
         result = self.ask(FakeModel("limit", resets_at=resets))

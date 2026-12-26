@@ -46,9 +46,11 @@ ADDED = {
     "approved": "REAL",                    # when that person approved it
     "root_sha": "TEXT",                    # the commit of the base branch under all of it
     "top_sha": "TEXT", "branch": "TEXT",   # what is published, and where
+    "verdict": "TEXT",                     # what the reviewing agent said last, about which commit
 }
 
-ACTIVE = ("build", "test", "publish")  # states with a next step; the rest wait, "epic" for its tickets
+# States with a next step. The rest wait: "merging" for GitHub, "epic" for its tickets, the others for a person.
+ACTIVE = ("build", "test", "publish", "check", "update")
 
 
 class Store:
@@ -84,7 +86,7 @@ class Store:
         With go_on the new round builds on what is already in the open pull request.
         """
         fresh = ("commit_sha=NULL, trees='[]', feedback=NULL, fixes=0, refused='{}', "
-                 "summary=NULL, how_to_try=NULL, tests=NULL, files=NULL, stands=NULL, handed=NULL, approved=NULL, "
+                 "summary=NULL, how_to_try=NULL, tests=NULL, files=NULL, stands=NULL, handed=NULL, approved=NULL, verdict=NULL, "
                  "reason=NULL, misses=0, wait_until=0, claim=NULL, claim_until=0, untold=1, comment_id=NULL, ")
         fresh += "base_sha=top_sha" if go_on else \
             "base_sha=NULL, root_sha=NULL, top_sha=NULL, branch=NULL, pr_url=NULL, pr_number=NULL"

@@ -69,7 +69,9 @@ Only people on the `allowed` list count, by the ticket's history in Jira. A tick
 
 If you move a ticket by hand while the squad works on it, it stays where you put it until the next round or the merge. The squad looks for a status by its usual names, such as In Review where there is no Evidence Review. Boards with other names set them under `[projects.KEY.statuses]`. A missing status or a move that Jira refuses never stops the work.
 
-`merge_on_approval` is off at first. When it is on, the squad merges only the commit it tested, only into the project's `base`, never into `main`, and only when GitHub calls the pull request clean. Otherwise the ticket comes back to you with the reason. Without it, or without a status called Approved, you approve by merging the pull request.
+With `agent_review` on, you only approve epics. An agent reviews each pull request with a GitHub App of its own, and the squad merges it into `stage`. When all tickets of an epic are merged, the epic comes to you in Evidence Review with the evidence. Move it to Approved to finish it, or write a comment and assign it to the squad. A ticket without an epic goes straight to Done. The second app needs the rights to write pull requests and contents, because GitHub counts only reviews from accounts that can write. The squad uses it for reviews and nothing else. Its settings go under `[reviewer]`.
+
+Without it, `merge_on_approval` decides. It is off at first. When it is on, the squad merges only the commit it tested, only into the project's `base`, never into `main`, and only when GitHub calls the pull request clean. Otherwise the ticket comes back to you with the reason. Without it, or without a status called Approved, you approve by merging the pull request.
 
 A new round has a comment of its own, so a question stays on the ticket. The cost and time limits for one ticket count all its rounds.
 
@@ -94,7 +96,7 @@ This is a full rewrite. The earlier code needed every ticket set up by hand, so 
 
 ## Not there yet
 
-- Review by a second model.
+- Review by a second provider. The reviewing agent uses the same one as the builder so far.
 - Splitting an epic into tickets. An epic without tickets is worked on as one piece.
 - Solving a conflict with newer work on `stage`. The ticket comes back to you instead.
 - Projects whose tests need a database or another service beside them.

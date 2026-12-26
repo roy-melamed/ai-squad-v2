@@ -70,9 +70,29 @@ class GitHub:
         return {"state": "merged" if raw.get("merged") else raw["state"], "head": raw["head"]["sha"],
                 "base": raw["base"]["ref"], "merging": raw.get("mergeable_state") or "unknown"}
 
+    def find_review(self, repo: str, number: int, commit: str, good: bool) -> dict | None:
+        """Our own review of exactly this commit, if it is already there."""
+        for review in self._call("GET", repo, f"pulls/{number}/reviews?per_page=100"):
+            if review["commit_id"] == commit and review["state"] == ("APPROVED" if good else "CHANGES_REQUESTED") \
+                    and _signature(commit) in (review.get("body") or ""):
+                return {"id": review["id"]}
+        return None
+
+    def add_review(self, repo: str, number: int, commit: str, good: bool, text: str) -> dict:
+        try:
+            return {"id": self._call("POST", repo, f"pulls/{number}/reviews", {
+                "commit_id": commit, "event": "APPROVE" if good else "REQUEST_CHANGES",
+                "body": f"{text}\n\n{_signature(commit)}"})["id"]}
+        except Rejected as error:
+            raise NeedsPerson(f"GitHub would not take the reviewing agent's verdict. {error}") from None
+
     def merge(self, repo: str, number: int, commit: str) -> None:
         """Merge exactly this commit. GitHub refuses if the pull request holds another one by now."""
         self._call("PUT", repo, f"pulls/{number}/merge", {"sha": commit, "merge_method": "merge"})
+
+
+def _signature(commit: str) -> str:
+    return f"Reviewed by the AI squad's reviewing agent, commit {commit}"
 
 
 def _look(method: str, url: str, headers: dict, body=None):

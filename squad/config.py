@@ -49,6 +49,16 @@ class GitHub:
 
 
 @dataclass(frozen=True)
+class Reviewer:
+    """The agent that reviews finished changes, and the bot of its own it does that with."""
+    agent: str                   # one of [agents]
+    level: str = "standard"      # light, standard or heavy
+    app_id: int = 0
+    app_key_file: str = ""
+    token_file: str = ""
+
+
+@dataclass(frozen=True)
 class Limits:
     usd_per_run: float = 2.0     # one call to an agent
     usd_per_ticket: float = 5.0
@@ -57,6 +67,7 @@ class Limits:
     minutes_per_ticket: float = 60
     minutes_per_test: float = 15
     fix_rounds: int = 2          # times failing tests go back to the agent
+    review_rounds: int = 2       # times the reviewing agent can send a change back
     min_free_gb: float = 3       # with less disk space than this, no work starts
 
 
@@ -71,6 +82,7 @@ class Project:
     protected: tuple[str, ...] = (".github/*", ".claude/*")
     statuses: dict = field(default_factory=dict)   # the project's own names, like {done = "Shipped"}
     merge_on_approval: bool = False                # an approval in Jira lets the squad merge into base
+    agent_review: bool = False                     # an agent reviews, the squad merges, a person approves epics
 
     def names(self, role: str) -> tuple[str, ...]:
         own = self.statuses.get(role)
@@ -94,6 +106,7 @@ class Config:
     agents: dict[str, dict]      # name -> that connector's own settings
     builders: tuple[str, ...]    # order in which agents are tried
     limits: Limits = field(default_factory=Limits)
+    reviewer: Reviewer | None = None
     poll_seconds: int = 60
     workers: int = 1
     claim_seconds: int = 120
@@ -120,10 +133,11 @@ def load(path: str | Path) -> Config:
     agents = raw.pop("agents", {})
     builders = tuple(agents.pop("builders", ()))
     config = _build(
-        Config, {k: v for k, v in raw.items() if k not in ("jira", "github", "limits", "data")}, "top level",
+        Config, {k: v for k, v in raw.items() if k not in ("jira", "github", "limits", "data", "reviewer")}, "top level",
         data=Path(raw["data"]), projects=projects, agents=agents, builders=builders,
         jira=_build(Jira, raw["jira"], "jira"), github=_build(GitHub, raw["github"], "github"),
-        limits=_build(Limits, raw.get("limits", {}), "limits"))
+        limits=_build(Limits, raw.get("limits", {}), "limits"),
+        reviewer=_build(Reviewer, raw["reviewer"], "reviewer") if "reviewer" in raw else None)
     if not projects:
         raise ValueError("add at least one [projects.KEY]")
     if config.jira.url.startswith("https://api.atlassian.com") and not config.jira.site:
@@ -133,12 +147,20 @@ def load(path: str | Path) -> Config:
     for project in projects.values():
         if unknown := set(project.statuses) - set(STATUSES):
             raise ValueError(f"[projects.{project.key}.statuses] knows only {', '.join(STATUSES)}, not {', '.join(sorted(unknown))}")
-        if project.merge_on_approval and project.base in ("main", "master"):
-            raise ValueError(f"[projects.{project.key}] merge_on_approval never merges into {project.base}: a person does that")
+        if project.agent_review and not config.reviewer:
+            raise ValueError(f"[projects.{project.key}] agent_review needs a [reviewer]")
+        if (project.merge_on_approval or project.agent_review) and project.base in ("main", "master"):
+            raise ValueError(f"[projects.{project.key}] {'agent_review' if project.agent_review else 'merge_on_approval'} never merges into {project.base}: a person does that")
     if not config.jira.allowed:
         raise ValueError("[jira] allowed is empty, so nobody could start work")
     if not builders or set(builders) - set(agents):
         raise ValueError("[agents] builders must name agents that have their own section")
+    if one := config.reviewer:
+        if one.agent not in agents or one.level not in ("light", "standard", "heavy"):
+            raise ValueError("[reviewer] agent must name an agent that has its own section, and level be light, standard or heavy")
+        if not one.app_id and not one.token_file or one.app_id and one.app_id == config.github.app_id \
+                or one.token_file and one.token_file == config.github.token_file:
+            raise ValueError("[reviewer] needs a bot of its own, not the one that publishes")
     return config
 
 

@@ -20,6 +20,18 @@ handed over in Jira -> build -> test -> publish -> review -> merged or closed
 4. **Publish.** The service pushes one commit and opens one pull request.
 5. **Report.** One Jira comment for each round, edited in place, says what changed, how to try it, what the tests said and what it cost. The ticket moves to review and is assigned to the person who handed it over.
 
+With `agent_review` on, an agent decides about each ticket and a person only about epics:
+
+```
+... -> publish -> check -> merging -> merged, or for an epic: Evidence Review -> approved
+          build <-- changes   |                               (a person decides)
+           test <-- update <--- newer work reached stage first
+```
+
+1. **Check.** Another run of an agent, with read-only tools, gets the ticket and the change. A bot of its own approves the pull request or asks for changes. Changes go back to the builder, twice at most, and then a person is asked.
+2. **Merge.** The publishing bot merges exactly the approved commit once GitHub allows it. If newer work reached `stage` first, the squad takes that in, and tests and reviews the result again.
+3. **Evidence.** When all tickets of an epic are merged, the epic moves to Evidence Review with what changed, how to try it, the tests and the review of each. A person moves it to Approved.
+
 ## Decisions worth explaining
 
 **Python, standard library only.** Ubuntu 24.04 already has Python 3.12, the earlier version was in Python too, and there is nothing to install or keep patched. Only Python 3.10 needs one small package, to read the settings file.
@@ -38,7 +50,11 @@ handed over in Jira -> build -> test -> publish -> review -> merged or closed
 
 **Merging is off until someone turns it on.** Then an approval merges exactly the tested commit, into `base` only, and never into `main`. GitHub gets the commit with the request and refuses if the pull request holds another one.
 
-**An epic is one branch and one pull request.** Its tickets are built one after the other, each on top of the last, because later tickets usually need the earlier ones. A person reviews the result once. A ticket that stops with a question holds the ones after it. Setup still runs on the base branch alone, so no agent's work ever runs with a network.
+**With `agent_review`, a person approves results and not pull requests.** The rule on `stage` still asks for a review, and the reviewing bot gives it. GitHub counts only reviews from accounts that can write, so that bot has the right to, but the squad uses it for reviews and nothing else. The publishing bot can't approve its own work, and neither key ever reaches an agent. The builder and the reviewer may be the same model, so the review is a second look and not a guarantee. The reviewer isn't shown what the builder says about its own work. Any answer but a clear approval counts as an objection.
+
+**An epic's approval is one move.** Someone on the list moves it to Approved, and the ticket's history shows who did. Nobody has to assign it. The squad's own account can't approve.
+
+**Without `agent_review`, an epic is one branch and one pull request.** Its tickets are built one after the other, each on top of the last, because later tickets usually need the earlier ones. A person reviews the result once. A ticket that stops with a question holds the ones after it. Setup still runs on the base branch alone, so no agent's work ever runs with a network.
 
 **Two quiet minutes first.** A ticket can be assigned before its text is finished, or a moment before it is moved to Approved. So a ticket has to be left alone for two minutes before a round starts. An approval needs no wait.
 
@@ -70,6 +86,8 @@ handed over in Jira -> build -> test -> publish -> review -> merged or closed
 | Jira refuses to move or assign a ticket | The work goes on, and an alert says what was refused |
 | A board without a fitting status | The ticket stays where it is. `squad check` says which one is missing |
 | Approved, but GitHub can't merge | Waits up to an hour for checks. Then, or at once for a conflict or an untested commit, the ticket goes back to the person with the reason |
+| The reviewing agent keeps objecting | After `review_rounds` repairs the ticket goes to a person with the last objection |
+| The reviewing agent approved, but GitHub doesn't merge within an hour | The ticket goes to a person with the reason, as it does at once for a real conflict |
 | Dead Jira key | Noticed by a sign-in check, because Jira's search answers a dead key with an empty list |
 | The service crashes | systemd starts it again after 10 seconds, then more and more slowly, up to 10 minutes |
 | The service itself stops | The hourly comment on the status ticket gets old. `squad health` fails, for a check on the same server |
@@ -95,4 +113,4 @@ Read on 24 December 2026.
 - The project's tests run on the base branch first. If they already fail there, no money is spent.
 - Dependencies are installed from trusted code, and the tests then run without a network.
 - A limit for all tickets together over 24 hours.
-- Review by a second provider is not built yet. A person reviews. When review by a provider comes, it gets a bot of its own, separate from the one that publishes.
+- The reviewing agent can be any agent in the settings. There is a connector for one provider so far.

@@ -23,7 +23,7 @@ from .store import Store
 
 def build(config, stop) -> Engine:
     docker = Docker(stop, config.data)
-    agents = {name: connect(name, config.agents[name], docker) for name in config.builders}
+    agents = {name: connect(name, config.agents[name], docker) for name in dict.fromkeys((*config.builders, *([config.reviewer.agent] if config.reviewer else [])))}
     return Engine(config, Store(config.data / "squad.db"), Jira(config.jira), GitHub(config.github), docker, agents, stop)
 
 
@@ -93,7 +93,7 @@ def check(engine: Engine) -> int:
         looks[f"status ticket {ticket}"] = lambda: engine.jira.find_comment(ticket, "")
         places += {ticket.rsplit("-", 1)[0]} - set(places)
     doubts = {f"Jira writing {project}": lambda p=project: engine.jira.can_write(p) for project in places}
-    for name in config.builders:
+    for name in engine.agents:
         agent = engine.agents[name]
         if image := getattr(agent, "image", None):
             looks[f"image {image}"] = lambda i=image: docker("image", "inspect", i, must=True)
@@ -101,6 +101,8 @@ def check(engine: Engine) -> int:
             doubts[f"{name}'s key file (its form only, the key is not tried)"] = look
     for project in config.projects.values():
         looks[f"GitHub {project.repo}"] = lambda p=project: engine._repo(p).fetch()
+        if project.agent_review:
+            looks[f"reviewing bot {project.repo}"] = lambda p=project: engine.reviewer.key(p.repo)
         doubts[f"board {project.key}"] = lambda p=project: board(engine, p)
     for name, look in (looks | doubts).items():
         try:

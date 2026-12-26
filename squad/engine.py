@@ -4,6 +4,12 @@
                              ^________|                  (a person decides)
                           tests failed
 
+With agent_review on, an agent decides about each ticket, and a person about epics:
+
+    ... -> publish -> check -> merging -> merged, or for an epic: review -> merged
+              build <-- changes   |                           (a person approves)
+               test <-- update <--- newer work came first
+
 Every step reads its input from the database and writes its result there, so
 the process can die at any line and another one carries on. Any step can also
 end in "blocked", which means the ticket needs a person.
@@ -18,6 +24,7 @@ import sqlite3
 import threading
 import time
 import traceback
+from dataclasses import replace
 from pathlib import Path
 
 from . import http, report
@@ -25,12 +32,14 @@ from .agents import Outcome, Task
 from .board import Board
 from .config import Config, Project, secret
 from .errors import LostClaim, NeedsPerson, Rejected, Stopping, Unavailable
+from .github import GitHub
 from .repo import Repo
 from .store import ACTIVE, Store
 
 log = logging.getLogger("squad")
 
 QUIET_WAIT = 10 * 60         # shorter waits than this aren't worth a line in Jira
+REVIEWABLE = 300_000         # characters of change one review can take in
 MERGE_WAIT = 3600            # how long GitHub may take to allow an approved merge
 TELL_AFTER = 5               # failed looks in a row before someone is alerted
 SIGN_OF_LIFE = 3600          # how often the status ticket is renewed
@@ -44,7 +53,11 @@ class Engine:
         self.sandbox, self.agents, self.clock = sandbox, agents, clock
         self.stop = stop or threading.Event()
         self.board = Board(config, store, jira, github, clock, self.alert)
-        self.steps = {"build": self._build, "test": self._test, "publish": self._publish}
+        self.steps = {"build": self._build, "test": self._test, "publish": self._publish, "check": self._check,
+                      "update": self._update}
+        one = config.reviewer  # a bot of its own, used for reviews and nothing else
+        self.reviewer = one and GitHub(replace(config.github, app_id=one.app_id, app_key_file=one.app_key_file,
+                                               token_file=one.token_file))
 
     # Looking for work
 
@@ -61,8 +74,10 @@ class Engine:
         for hit in hits:
             self._one_by_one(self.board.consider, hit.key, hit)
         for ticket in self.store.tickets():
-            if ticket["state"] == "review" and ticket["pr_number"]:
+            if ticket["state"] in ("review", "merging") and ticket["pr_number"]:
                 self._one_by_one(self._follow, ticket["key"], ticket)
+            elif self._is_evidence(ticket) and ticket["project"] in self.config.projects:
+                self._one_by_one(self.board.accepted, ticket["key"], ticket)
             elif ticket["state"] == "epic" and ticket["project"] in self.config.projects:
                 self._one_by_one(self.board.lead, ticket["key"], ticket)
 
@@ -78,15 +93,19 @@ class Engine:
             self.alert(f"odd:{key}", f"{key} can't be read: {error!r}")
 
     def _follow(self, ticket) -> None:
-        """See whether the pull request was merged or closed, and merge it if a person approved that in Jira.
+        """See whether the pull request was merged or closed, and merge it if it was approved: by the reviewing
+        agent, or by a person in Jira where no agent reviews.
 
         If we can't tell, nothing happens.
         """
-        key, project = ticket["key"], self.config.projects.get(ticket["project"])
+        key, state, project = ticket["key"], ticket["state"], self.config.projects.get(ticket["project"])
         if not project:
             return
         pull = self.github.pull(project.repo, ticket["pr_number"])
-        if pull["state"] == "open" and ticket["approved"] and project.merge_on_approval:
+        if pull["state"] == "open" and state == "review" and project.agent_review:  # from before that was switched on
+            self.store.change(key, state, self.clock(), state="check", approved=None, reason=None, stands=None, untold=1)
+            return
+        if pull["state"] == "open" and ticket["approved"] and (state == "merging" or project.merge_on_approval):
             if not self._merge(ticket, project, pull):
                 return
             pull = {"state": "merged"}
@@ -94,10 +113,22 @@ class Engine:
             # An epic goes last, so that a crash halfway leaves something to continue from.
             parts = [part for part in self.store.part_of(key) if part["state"] == "review"]
             if all([self.store.change(part["key"], "review", self.clock(), state=pull["state"], untold=1) for part in parts]):
-                self.store.change(key, "review", self.clock(), state=pull["state"], untold=1)
+                self.store.change(key, state, self.clock(), **self._ending(ticket, project, pull["state"]), untold=1)
+
+    def _ending(self, ticket, project, end: str) -> dict:
+        if project.agent_review and end == "merged" and self.store.note(f"epic:{ticket['key']}"):
+            return {"state": "review", "approved": None, "pr_number": None}  # an epic is a person's to approve
+        if project.agent_review and end == "closed" and ticket["epic"]:  # or the epic would start it again at once
+            return {"state": "blocked", "approved": None, "reason": "its pull request was closed without merging"}
+        return {"state": end}
+
+    @staticmethod
+    def _is_evidence(ticket) -> bool:
+        """An epic whose work is all merged, and that waits for a person to approve it."""
+        return ticket["state"] == "review" and not ticket["pr_number"] and not ticket["epic"]
 
     def _merge(self, ticket, project, pull) -> bool:
-        """Merge exactly what the squad tested and a person approved. Anything else goes back to that person."""
+        """Merge exactly what was tested and approved. Anything else goes to a person."""
         key, why = ticket["key"], None
         if pull["head"] != ticket["commit_sha"]:
             why = "the pull request holds a commit that the squad didn't test"
@@ -106,15 +137,21 @@ class Engine:
         elif pull["merging"] in ("clean", "has_hooks"):
             try:
                 self.github.merge(project.repo, ticket["pr_number"], ticket["commit_sha"])
-                log.info("%s merged into %s, approved in Jira", key, project.base)
+                log.info("%s merged into %s", key, project.base)
                 return True
             except Rejected as error:
                 why = f"GitHub refused: {error}"
+        elif ticket["state"] == "merging" and pull["merging"] in ("behind", "dirty") \
+                and self.clock() - ticket["approved"] <= MERGE_WAIT:
+            self.store.change(key, "merging", self.clock(), state="update")  # GitHub wants it on top of newer work
+            return False
         elif pull["merging"] == "dirty":
             why = f"it conflicts with newer work on {project.base}"
         elif self.clock() - ticket["approved"] > MERGE_WAIT:
             why = "a check on GitHub failed or didn't finish, or GitHub wants another approval"
-        if why and self.store.change(key, "review", self.clock(), approved=None, reason=why, untold=1):
+        to = {"state": "blocked", "reason": f"it was approved but not merged: {why}"} if ticket["state"] == "merging" \
+            else {"reason": why}
+        if why and self.store.change(key, ticket["state"], self.clock(), approved=None, **to, untold=1):
             log.info("%s was approved but not merged: %s", key, why)
         return False
 
@@ -228,7 +265,8 @@ class Engine:
     def _build(self, ticket, project: Project, lost) -> None:
         repo = self._repo(project)
         if not ticket["base_sha"]:
-            before = [part for part in self.store.part_of(ticket["epic"]) if part["state"] == "review"] if ticket["epic"] else []
+            before = [part for part in self.store.part_of(ticket["epic"]) if part["state"] == "review"] \
+                if ticket["epic"] and not project.agent_review else []
             root = before[-1]["root_sha"] if before else repo.fetch()  # the parts of an epic build on each other
             ticket = self.store.save(ticket, base_sha=before[-1]["commit_sha"] if before else root, root_sha=root)
         base = ticket["base_sha"]
@@ -245,6 +283,32 @@ class Engine:
         base = ticket["base_sha"]
         task = Task(f"{ticket['key']}", report.prompt(ticket, project, ticket["feedback"], self._asked(ticket)),
                     folder, usd, seconds, self._level(ticket))
+        result = self._call(ticket, agent, task, lost)
+        if result.outcome is not Outcome.DONE:
+            return self._no_change(ticket, agent, result)
+        self._agent_ok(agent)
+
+        for path in result.delete:
+            target = (folder / path).parent.resolve() / Path(path).name  # a link itself, not what it points to
+            if folder.resolve() in target.parents and (target.is_file() or target.is_symlink()):
+                target.unlink()
+        said = f"{ticket['title']}\n{result.text}\n{result.how_to_try}"
+        try:
+            message = report.quiet(f"{ticket['key']}: {ticket['title']}\n\n{result.text}\n")
+            commit, tree, left_out = repo.commit(folder, base, message)
+        except Unavailable as error:  # trying again would pay for the same work again
+            raise NeedsPerson(f"the change could not be recorded: {error}") from None
+        self._inspect(ticket, project, repo, commit, tree, result, said)
+        # After a review the reports still describe the whole change, not only the last repair.
+        again = self._verdict(ticket)
+        self.store.save(ticket, state="test", commit_sha=commit, trees=json.dumps(json.loads(ticket["trees"]) + [tree]),
+                        summary=f"{ticket['summary']}\nAfter the review: {result.text}" if again else result.text,
+                        how_to_try=result.how_to_try or (ticket["how_to_try"] if again else ""),
+                        files=report.files_line(repo.changes(ticket["root_sha"] if again else base, commit), left_out))
+
+    def _call(self, ticket, agent, task: Task, lost):
+        """One paid call to an agent, written down before and after."""
+        usd = task.usd
         run = self.store.run_started(ticket, agent.name, usd, self.config.limits.usd_per_day, self.clock())
         if run is None:
             why = f"the squad reached its limit of ${self.config.limits.usd_per_day:.2f} in 24 hours"
@@ -261,29 +325,17 @@ class Engine:
             raise
         self.store.run_ended(run, result.outcome.value, result.cost_usd, self.clock())
         log.info("%s run %d: %s", ticket["key"], run, result.outcome.value)
-        if result.outcome is not Outcome.DONE:
-            return self._no_change(ticket, agent, result)
-        self._agent_ok(agent)
+        return result
 
-        for path in result.delete:
-            target = (folder / path).parent.resolve() / Path(path).name  # a link itself, not what it points to
-            if folder.resolve() in target.parents and (target.is_file() or target.is_symlink()):
-                target.unlink()
-        said = f"{ticket['title']}\n{result.text}\n{result.how_to_try}"
-        try:
-            message = report.quiet(f"{ticket['key']}: {ticket['title']}\n\n{result.text}\n")
-            commit, tree, left_out = repo.commit(folder, base, message)
-        except Unavailable as error:  # trying again would pay for the same work again
-            raise NeedsPerson(f"the change could not be recorded: {error}") from None
-        self._inspect(ticket, project, repo, commit, tree, result, said)
-        self.store.save(ticket, state="test", commit_sha=commit, trees=json.dumps(json.loads(ticket["trees"]) + [tree]),
-                        summary=result.text, how_to_try=result.how_to_try,
-                        files=report.files_line(repo.changes(base, commit), left_out))
+    @staticmethod
+    def _verdict(ticket) -> dict:
+        """What the reviewing agent said last in this round, or nothing."""
+        return json.loads(ticket["verdict"] or "{}")
 
     def _check_base(self, ticket, project, repo, lost) -> None:
         """If the tests already fail without us, say so before spending anything."""
         note = self._passed(project, ticket["base_sha"])
-        if self.store.note(note):
+        if self.store.note(note) or ticket["fixes"]:  # or it passed at the start of this round
             return
         check = self._run_tests(ticket, project, repo, ticket["base_sha"], lost)
         if check.code or check.timed_out:
@@ -295,8 +347,9 @@ class Engine:
         return f"base:{project.key}:{commit}:{project.image}:{project.test}"
 
     def _choose_agent(self, ticket):
-        refused = json.loads(ticket["refused"])
-        willing = [name for name in self.config.builders if name not in refused]
+        refused = json.loads(ticket["refused"]) if ticket["state"] == "build" else {}
+        names = self.config.builders if ticket["state"] == "build" else (self.config.reviewer.agent,)
+        willing = [name for name in names if name not in refused]
         if not willing:
             raise NeedsPerson("; ".join(f"{name} declined this ticket: {why}" for name, why in refused.items()))
         pauses = {name: self.store.note(f"pause:{name}") for name in willing}
@@ -309,7 +362,7 @@ class Engine:
     def _level(self, ticket) -> str:
         """How strong a model the ticket gets. If light work fails its tests, it wasn't that light."""
         level = self.store.note(f"level:{ticket['key']}") or "standard"
-        return "standard" if level == "light" and ticket["fixes"] else level
+        return "standard" if level == "light" and (ticket["fixes"] or ticket["verdict"]) else level
 
     def _allowance(self, ticket) -> tuple[float, float]:
         """What this run may cost, in dollars and seconds."""
@@ -341,6 +394,8 @@ class Engine:
             if kind is Outcome.SIGN_IN:
                 self.alert(f"sign-in:{name}", f"{name} can't sign in or has no credit left: {result.text[:200]}")
             return  # the ticket stays in "build", so the next pass picks another agent or waits
+        if kind is Outcome.REFUSED and ticket["state"] == "check":
+            raise NeedsPerson(f"{name} declined to review this change: {result.text}")
         if kind is Outcome.REFUSED:
             refused = json.loads(ticket["refused"]) | {name: result.text[:300]}
             self.store.save(ticket, refused=json.dumps(refused))
@@ -382,6 +437,8 @@ class Engine:
         files = [self.config.jira.token_file, self.config.github.token_file, self.config.github.app_key_file,
                  *(settings.get("key_file") for settings in self.config.agents.values())]
         # The longest line is enough to recognize a key that spans several lines.
+        if self.config.reviewer:
+            files += [self.config.reviewer.app_key_file, self.config.reviewer.token_file]
         lines = [max(secret(file).splitlines() or [""], key=len) for file in files if file]
         return any(line in text for line in lines if len(line) >= 8)
 
@@ -414,11 +471,12 @@ class Engine:
     # Step 3: a pull request
 
     def _publish(self, ticket, project: Project, lost) -> None:
-        whole = self.store.ticket(ticket["epic"]) if ticket["epic"] else ticket
+        part = ticket["epic"] and not project.agent_review
+        whole = self.store.ticket(ticket["epic"]) if part else ticket
         branch = whole["branch"] or f"squad/{whole['key']}" + (f"-{whole['round']}" if whole["round"] > 1 else "")
-        after = ticket["base_sha"] if ticket["base_sha"] != ticket["root_sha"] else None
-        self._once(ticket, "push", lambda: None, lambda: self._repo(project).push(ticket["commit_sha"], branch, after))
-        if ticket["epic"]:
+        after = ticket["top_sha"] or (ticket["base_sha"] if ticket["base_sha"] != ticket["root_sha"] else None)
+        self._once(ticket, f"push {ticket['commit_sha']}", lambda: None, lambda: self._repo(project).push(ticket["commit_sha"], branch, after))
+        if part:
             self.store.save(ticket, state="review", top_sha=ticket["commit_sha"], reason=None, untold=1)
             log.info("%s ready, as a part of %s", ticket["key"], ticket["epic"])
             return
@@ -429,9 +487,63 @@ class Engine:
                                           report.quiet(f"{ticket['key']}: {ticket['title']}")[:250], body))
         if ticket["pr_number"]:  # another round on the same pull request
             self.github.edit_pull(project.repo, pull["number"], body)
-        self.store.save(ticket, state="review", pr_url=pull["url"], pr_number=pull["number"], branch=branch,
+        self.store.save(ticket, state="check" if project.agent_review else "review", pr_url=pull["url"], pr_number=pull["number"], branch=branch,
                         top_sha=ticket["commit_sha"], reason=None, untold=1)
         log.info("%s ready for review: %s", ticket["key"], pull["url"])
+
+    # Step 4, where agent_review is on: another agent reviews it, with a bot of its own
+
+    def _check(self, ticket, project: Project, lost) -> None:
+        verdict, commit, now = self._verdict(ticket), ticket["commit_sha"], self.clock()
+        if self.github.pull(project.repo, ticket["pr_number"])["state"] != "open":  # a person was faster
+            self.store.save(ticket, state="merging", approved=now)
+            return
+        if verdict.get("commit") != commit:
+            result = self._ask_reviewer(ticket, project, lost)
+            if not result:
+                return
+            verdict = {"commit": commit, "good": result.approved is True, "text": result.text,
+                       "objections": verdict.get("objections", 0) + (result.approved is not True)}
+            ticket = self.store.save(ticket, verdict=json.dumps(verdict))  # before it is posted, so it is paid for once
+        good, args = verdict["good"], (project.repo, ticket["pr_number"], commit, verdict["good"])
+        self._once(ticket, f"review {commit}", lambda: self.reviewer.find_review(*args),
+                   lambda: self.reviewer.add_review(*args, report.quiet(verdict["text"])))
+        log.info("%s %s by the reviewing agent", ticket["key"], "approved" if good else "sent back")
+        if good:
+            self.store.save(ticket, state="merging", approved=now, reason=None, untold=1)
+        elif verdict["objections"] > self.config.limits.review_rounds:
+            raise NeedsPerson(f"the reviewing agent still objects after {verdict['objections'] - 1} attempts to settle it: {verdict['text']}")
+        else:
+            self.store.save(ticket, state="build", base_sha=commit, feedback=None, fixes=0, reason=None, untold=1)
+
+    def _ask_reviewer(self, ticket, project, lost):
+        repo, agent = self._repo(project), self._choose_agent(ticket)
+        patch = repo.patch(ticket["root_sha"], ticket["commit_sha"])
+        if len(patch) > REVIEWABLE:
+            raise NeedsPerson(f"the change is too large for one review ({len(patch)} characters). Split the ticket")
+        usd, seconds = self._allowance(ticket)
+        with self._files(repo, ticket, ticket["commit_sha"]) as folder:
+            result = self._call(ticket, agent, Task(ticket["key"], report.review_prompt(ticket, patch, self._verdict(ticket)),
+                                                    folder, usd, seconds, self.config.reviewer.level, review=True), lost)
+        if result.outcome is not Outcome.DONE:
+            return self._no_change(ticket, agent, result)
+        self._agent_ok(agent)
+        if self._shows_a_key(result.text):
+            raise NeedsPerson("the review contains one of the squad's own keys, so it was not published")
+        return result
+
+    def _update(self, ticket, project: Project, lost) -> None:
+        """Newer work reached the base branch first. Take it in, then test and review the result like any change."""
+        repo, commit = self._repo(project), ticket["commit_sha"]
+        root = repo.fetch()
+        merged = repo.merge(commit, root, f"Merge {project.base} into {ticket['key']}\n")
+        if not merged:
+            raise NeedsPerson(f"it conflicts with newer work on {project.base}. To build it again on top of that, close its "
+                              "pull request first")
+        if merged == commit:  # GitHub hasn't noticed yet
+            self.store.save(ticket, state="merging")
+            return
+        self.store.save(ticket, state="test", commit_sha=merged, base_sha=merged, root_sha=root, approved=None, fixes=0)
 
     def _once(self, ticket, name: str, find, do):
         """Write down what we are about to do, look whether it already happened, then do it.
@@ -464,10 +576,12 @@ class Engine:
 
     def _write_comment(self, ticket, approve: str | None = None):
         key, project = ticket["key"], self.config.projects.get(ticket["project"])
-        merges = project and project.merge_on_approval
+        merges = project and (project.merge_on_approval or project.agent_review)
+        evidence = self._is_evidence(ticket)
         after = ("The squad merges it as soon as GitHub allows." if merges else "Merge the pull request to finish.") \
-            if ticket["approved"] else self.board.next_step(project, approve) if project else ""
-        lines = report.jira_comment(ticket, self.store.spent(ticket, parts=True), self.jira.name, after)
+            if ticket["approved"] else self.board.evidence_step(approve) if evidence else self.board.next_step(project, approve) if project else ""
+        lines = report.jira_comment(ticket, self.store.spent(ticket, parts=True), self.jira.name, after,
+                                    [part for part in self.store.part_of(key) if part["state"] == "merged"] if evidence else ())
         title = self.jira.title(key, ticket["round"])
         return self.store.save(ticket, comment_id=self.jira.put_comment(key, title, lines, ticket["comment_id"]))
 
