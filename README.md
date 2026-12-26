@@ -1,8 +1,8 @@
 # AI Squad V2
 
-Add a label to a Jira ticket and get a tested pull request.
+Assign a Jira ticket to the squad and get a tested pull request.
 
-A small service watches Jira. When someone on your list adds the label `squad-ready`, a coding agent writes the change, the service runs the project's own tests in a sealed container, and a pull request opens for you to review. A Jira comment shows how it went. Nothing is set up per ticket.
+A small service watches Jira. When someone on your list assigns a ticket to the squad's account, a coding agent writes the change, the service runs the project's own tests in a sealed container, and a pull request opens for you to review. The ticket moves on the board by itself, and a comment shows how it went. Nothing is set up per ticket.
 
 [How it works, and why](docs/design.md)
 
@@ -23,6 +23,7 @@ Start with `engine.py`. It holds the whole flow and every decision about failure
 | File | What it does |
 | --- | --- |
 | `squad/engine.py` | What happens to a ticket, step by step, and when something fails |
+| `squad/board.py` | What people hand over and approve in Jira, epics, and where tickets go on the board |
 | `squad/store.py` | The database: tickets, claims, runs and their cost |
 | `squad/agents/` | The contract for any coding agent, and the Claude connector |
 | `squad/sandbox.py` | The containers |
@@ -35,7 +36,7 @@ Start with `engine.py`. It holds the whole flow and every decision about failure
 1. Copy `squad.example.toml` to `/etc/squad/squad.toml` and fill it in.
 2. Put each key in the file it names, readable only by the service's user.
 3. Build the agent's image: `docker build -t squad-claude -f ops/claude.Dockerfile ops`
-4. Try every connection: `python3 -m squad check --config /etc/squad/squad.toml`. It changes nothing. `UNSURE` marks what it couldn't prove, and the agent's key is only looked at, not tried
+4. Try every connection: `python3 -m squad check --config /etc/squad/squad.toml`. It changes nothing. `UNSURE` marks what it couldn't prove or a status your board doesn't have, and the agent's key is only looked at, not tried. The last line names the tickets that would start
 5. Do one round and stop: `python3 -m squad once --config /etc/squad/squad.toml`
 6. Keep it running: `ops/install-service.sh squad /etc/squad/squad.toml`, run by the squad's own user, writes a systemd service and leaves it switched off. `sudo systemctl enable --now squad` starts it, now and after every reboot. This needs systemd 254 or newer, as in Ubuntu 24.04.
 
@@ -49,17 +50,32 @@ The service's user needs access to Docker, which on most servers is as powerful 
 
 Only one process works with a `data` folder at a time, and a second one refuses to start. Several squads can share a server if each has its own `data` folder and its own Jira projects. Containers and images are named after that folder, so stop the service before you move it.
 
-## Labels
+## On the board
 
-| Label | Meaning |
+You move and assign tickets, and need no label. "The squad" below is its Jira account.
+
+| You do | Then the squad |
 | --- | --- |
-| `squad-ready` | You add it. Work may start |
-| `squad-working` | The squad has the ticket |
-| `squad-review` | A pull request waits for you |
-| `squad-blocked` | It needs you. The comment says why |
-| `squad-done` | You merged the pull request |
+| Assign a ticket in To Do to the squad | Moves it to In Progress, and starts once the ticket was left alone for two minutes |
+| Assign an epic in To Do to the squad | Works through the epic's tickets in To Do, oldest first, on one branch |
+| Answer its question in a comment, and assign the ticket back | Starts another round with your answer |
+| Move finished work to Approved, and assign it to the squad | Merges it into `stage` and moves it to Done, if `merge_on_approval` is on |
+| Write in a comment what to change, and assign it to the squad | Changes the same pull request |
+| Merge or close the pull request on GitHub | Moves the ticket to Done, or back to To Do |
 
-Two more labels choose how strong a model the ticket gets. Add one before `squad-ready`:
+When the squad needs you, it assigns the ticket to you: with a question, or in Evidence Review with a pull request. The tickets of an epic wait in Code Review, and only the epic comes to you.
+
+Only people on the `allowed` list count, by the ticket's history in Jira. A ticket that somebody else assigned doesn't start, and the squad's own account can't approve anything.
+
+If you move a ticket by hand while the squad works on it, it stays where you put it until the next round or the merge. The squad looks for a status by its usual names, such as In Review where there is no Evidence Review. Boards with other names set them under `[projects.KEY.statuses]`. A missing status or a move that Jira refuses never stops the work.
+
+`merge_on_approval` is off at first. When it is on, the squad merges only the commit it tested, only into the project's `base`, never into `main`, and only when GitHub calls the pull request clean. Otherwise the ticket comes back to you with the reason. Without it, or without a status called Approved, you approve by merging the pull request.
+
+A new round has a comment of its own, so a question stays on the ticket. The cost and time limits for one ticket count all its rounds.
+
+The labels `squad-working`, `squad-review`, `squad-blocked` and `squad-done` are the squad's own and only for searching. Adding `squad-ready` still starts a ticket at once, from any status.
+
+Two labels of your own can choose how strong a model a ticket gets. Add one before you hand the ticket over:
 
 | Label | For |
 | --- | --- |
@@ -67,8 +83,6 @@ Two more labels choose how strong a model the ticket gets. Add one before `squad
 | `squad-heavy` | Hard or wide changes |
 
 Without either, the ticket gets the standard model. The settings say which models these are.
-
-To continue a blocked ticket, answer in a comment or edit the ticket, then add `squad-ready` again. That starts a new round from the current `stage`, with a comment of its own, so the question stays on the ticket. The next round gets the question together with your answer. The cost and time limits for one ticket count all its rounds. Adding it while the squad is working also asks for another round, after this one.
 
 ## Add another provider
 
@@ -80,6 +94,8 @@ This is a full rewrite. The earlier code needed every ticket set up by hand, so 
 
 ## Not there yet
 
-- Review by a second model, and merging to `stage`.
+- Review by a second model.
+- Splitting an epic into tickets. An epic without tickets is worked on as one piece.
+- Solving a conflict with newer work on `stage`. The ticket comes back to you instead.
 - Projects whose tests need a database or another service beside them.
 - Changes that need a new package.

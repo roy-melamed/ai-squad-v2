@@ -42,6 +42,17 @@ class Levels(Case):
             self.go(engine)
         self.assertEqual([task.level for task in agent.tasks], ["light", "heavy"])
 
+    def test_each_ticket_of_an_epic_has_its_own(self):
+        self.jira.add("DEMO-2", "The epic", "Two parts.", epic=True)
+        self.jira.add("DEMO-3", "Second", "More.", parent="DEMO-2")
+        self.jira.issues["DEMO-1"]["parent"] = {"key": "DEMO-2"}
+        self.jira.issues["DEMO-1"]["labels"] = ["squad-light"]
+        self.jira.issues["DEMO-3"]["labels"] = ["squad-heavy"]
+        agent = ScriptedAgent("one", writes(GOOD), writes({"more.py": "x = 1\n"}))
+        self.jira.label("DEMO-2")
+        self.go(self.engine(agent), looks=4)
+        self.assertEqual([task.level for task in agent.tasks], ["light", "heavy"])
+
 
 class ClaudeModels(unittest.TestCase):
     def models(self, **settings):

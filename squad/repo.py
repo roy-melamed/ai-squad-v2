@@ -106,11 +106,11 @@ class Repo:
     def patch(self, old: str, new: str) -> str:
         return self._git("diff-tree", "-p", "--text", "--no-renames", old, new)
 
-    def push(self, commit: str, branch: str) -> None:
-        """Create the branch, or notice that an earlier try already did."""
+    def push(self, commit: str, branch: str, after: str | None = None) -> None:
+        """Create the branch, or move it on from the commit we left there. Notices that an earlier try already did."""
         there = self._git("ls-remote", self.url, f"refs/heads/{branch}", online=True).split()
         if there and there[0] == commit:
             return
-        if there:
+        if there and there[0] != after:
             raise NeedsPerson(f"a different branch called {branch} already exists on GitHub")
         self._git("push", "--quiet", self.url, f"{commit}:refs/heads/{branch}", online=True)

@@ -124,7 +124,7 @@ class Service(Case):
         check = self.start("check")
         self.assertEqual(check.wait(30), 0)
         out = check.stdout.read()
-        self.assertEqual((out.count("ok "), out.count("UNSURE ")), (7, 1), out)  # the made-up agent key has an odd form
+        self.assertEqual((out.count("ok "), out.count("UNSURE ")), (8, 1), out)  # the made-up agent key has an odd form
         self.assertEqual(self.jira.issues["DEMO-1"]["comments"], [])
         self.assertEqual(self.start("health").wait(10), 1, "nothing has looked at Jira yet")
         self.assertEqual(self.start("once").wait(30), 0)

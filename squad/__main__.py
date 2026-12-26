@@ -87,7 +87,7 @@ def check(engine: Engine) -> int:
     config, bad = engine.config, 0
     docker = engine.sandbox._docker
     looks = {"Docker": lambda: docker("version", must=True), "Jira sign-in": engine.jira.sign_in,
-             "Jira search": lambda: engine.jira.labelled(config.projects)}
+             "Jira search": lambda: engine.jira.handed(config.projects)}
     places = list(config.projects)
     if ticket := config.jira.status_ticket:
         looks[f"status ticket {ticket}"] = lambda: engine.jira.find_comment(ticket, "")
@@ -101,6 +101,7 @@ def check(engine: Engine) -> int:
             doubts[f"{name}'s key file (its form only, the key is not tried)"] = look
     for project in config.projects.values():
         looks[f"GitHub {project.repo}"] = lambda p=project: engine._repo(p).fetch()
+        doubts[f"board {project.key}"] = lambda p=project: board(engine, p)
     for name, look in (looks | doubts).items():
         try:
             answer = look()
@@ -109,11 +110,23 @@ def check(engine: Engine) -> int:
         except (Unavailable, Rejected, OSError) as error:
             bad += 1
             print(f"FAILED  {name}: {error}")
+    if not bad:
+        first = [hit.key for hit in engine.jira.handed(config.projects) if engine.board.would_start(hit)]
+        print(f"        starts first: {', '.join(first) or 'nothing, no ticket was handed over'}")
     return int(bad > 0)
 
 
+def board(engine: Engine, project) -> str:
+    """What is missing for tickets to move by themselves in this project. Nothing, if all is well."""
+    there = engine.jira.statuses(project.key)
+    missing = [role for role in ("todo", "working", "review", "done") if not project.pick(role, there)]
+    if not project.pick("approved", there):
+        missing.append("approved (until then, you approve by merging the pull request)")
+    return f"it has {', '.join(there)}, but no status for {', '.join(missing)}" if missing else ""
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(prog="squad", description="Turns labelled Jira tickets into tested pull requests.")
+    parser = argparse.ArgumentParser(prog="squad", description="Turns Jira tickets into tested pull requests.")
     parser.add_argument("command", choices=["run", "once", "status", "health", "check"])
     parser.add_argument("--config", default="squad.toml")
     parser.add_argument("--max-age", type=int, default=600, help="for health: seconds without a look at Jira")
@@ -134,6 +147,7 @@ def main() -> int:
             if options.command == "run":
                 run(engine)
             else:
+                engine.board.quiet = 0  # someone started this by hand, so there is nothing to wait for
                 engine.poll()
                 while not stop.is_set() and engine.work():
                     pass
