@@ -66,7 +66,7 @@ class Server:
                 self.end_headers()
                 self.wfile.write(data)
 
-            do_GET = do_POST = do_PUT = _handle
+            do_GET = do_POST = do_PUT = do_PATCH = _handle
 
         class Quiet(ThreadingHTTPServer):
             def handle_error(self, *args):
@@ -88,20 +88,47 @@ class FakeJira(Server):
     def __init__(self):
         super().__init__()
         self.issues, self.search_lag, self._id, self.dead_key = {}, [], 100, False
-        self.read_only, self.rights = False, {"BROWSE_PROJECTS", "EDIT_ISSUES", "ADD_COMMENTS", "EDIT_OWN_COMMENTS"}
+        self.read_only, self.rights = False, {"BROWSE_PROJECTS", "EDIT_ISSUES", "ADD_COMMENTS", "EDIT_OWN_COMMENTS",
+                                              "TRANSITION_ISSUES", "ASSIGN_ISSUES", "ASSIGNABLE_USER"}
+        self.over = {"Done", "Deployed to Production"}  # what Jira itself counts as finished
+        self.board = ["To Do", "In Progress", "Code Review", "In Review", "Evidence Review", "Approved", "Done"]
 
     def _next(self):
         self._id += 1
         return str(self._id)
 
-    def add(self, key, title, text, by=ROY):
+    def _now(self):
+        """Every change is a second later than the one before."""
+        return time.strftime("%Y-%m-%dT%H:%M:%S.000+0200", time.gmtime(1_800_000_000 + int(self._next())))
+
+    def add(self, key, title, text, by=ROY, person=None, parent=None, epic=False):
         body = {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}]}
         self.issues[key] = {"summary": title, "description": body, "labels": [], "creator": {"accountId": by},
-                            "comments": [], "changelog": []}
+                            "comments": [], "changelog": [], "created": self._now(), "updated": self._now(),
+                            "status": self.status(self.board[0]), "assignee": person and {"accountId": person},
+                            "issuetype": {"hierarchyLevel": int(epic)}, "parent": {"key": parent} if parent else None}
 
     def _log(self, key, by, field, old, new):
-        self.issues[key]["changelog"].append({"id": self._next(), "author": {"accountId": by}, "items": [
-            {"field": field, "fromString": old, "toString": new}]})
+        self.issues[key]["updated"] = self._now()
+        self.issues[key]["changelog"].append({
+            "id": self._next(), "author": {"accountId": by}, "created": self.issues[key]["updated"],
+            "items": [{"field": field, "fromString": old, "toString": new, "from": old, "to": new}]})
+
+    def move(self, key, status, by=ROY):
+        self._log(key, by, "status", self.issues[key]["status"]["name"], status)
+        self.issues[key]["status"] = self.status(status)
+
+    def status(self, name):
+        return {"name": name, "statusCategory": {"key": "done" if name in self.over else "indeterminate"}}
+
+    def assign(self, key, person, by=ROY):
+        self._log(key, by, "assignee", (self.issues[key]["assignee"] or {}).get("accountId"), person)
+        self.issues[key]["assignee"] = {"accountId": person}
+
+    def at(self, key):
+        """Where people see the ticket: its status, and whose turn it is."""
+        issue = self.issues[key]
+        return issue["status"]["name"], (issue["assignee"] or {}).get("accountId")
 
     def set_labels(self, key, labels, by):
         issue = self.issues[key]
@@ -119,6 +146,7 @@ class FakeJira(Server):
         body = {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}]}
         comment = {"id": self._next(), "author": {"accountId": by}, "updateAuthor": {"accountId": by}, "body": body}
         self.issues[key]["comments"].append(comment)
+        self.issues[key]["updated"] = self._now()
         return comment
 
     def answer(self, request, body):
@@ -133,25 +161,41 @@ class FakeJira(Server):
         if path == "mypermissions":
             return 200, {"permissions": {n: {"havePermission": n in self.rights} for n in query["permissions"].split(",")}}, ok
         if path == "myself":
-            return (401, {}, ok) if self.dead_key else (200, {"accountId": BOT}, ok)
+            return (401, {}, ok) if self.dead_key else (200, {"accountId": BOT, "displayName": "Agents"}, ok)
         if path == "search/jql" and self.dead_key:  # Jira really answers this way: JRACLOUD-97088
             return 200, {"issues": [], "isLast": True}, ok
         if path == "search":
             return 410, {"errorMessages": ["removed, use /rest/api/3/search/jql"]}, ok
         if path == "search/jql":
-            projects = re.findall(r'"([^"]+)"', query["jql"].split(")")[0])
-            label = re.search(r'labels = "([^"]+)"', query["jql"])[1]
-            hits = [k for k, i in self.issues.items() if k.split("-")[0] in projects and label in i["labels"]]
+            if parent := re.match(r'parent = "([^"]+)"', query["jql"]):
+                hits = [k for k, i in self.issues.items() if (i["parent"] or {}).get("key") == parent[1]]
+            else:
+                projects = re.findall(r'"([^"]+)"', query["jql"].split(")")[0])
+                label, person = re.search(r'labels = "([^"]+)" OR assignee = "([^"]+)"', query["jql"]).groups()
+                hits = [k for k, i in self.issues.items() if k.split("-")[0] in projects
+                        and (label in i["labels"] or (i["assignee"] or {}).get("accountId") == person)]
             hits += [k for k in self.search_lag if k not in hits]
             start, size = int(query.get("nextPageToken", 0)), 2  # tiny pages, so paging is always exercised
-            page = {"issues": [{"id": k, "key": k} for k in hits[start:start + size]], "isLast": start + size >= len(hits)}
+            page = {"issues": [{"key": k, "fields": {f: self.issues[k][f] for f in query["fields"].split(",")}}
+                               for k in hits[start:start + size]], "isLast": start + size >= len(hits)}
             return 200, page | ({} if page["isLast"] else {"nextPageToken": str(start + size)}), ok
         _, key, *rest = path.split("/")
+        if path.startswith("project/"):
+            return 200, [{"name": "Task", "statuses": [{"name": name} for name in self.board]}], ok
         issue = self.issues.get(key)
         if not issue:
             return 404, {}, ok
         if not rest and request.command == "GET":
-            return 200, {"key": key, "fields": {f: issue[f] for f in query["fields"].split(",")}}, ok
+            moves = [{"id": str(n), "name": f"go {n}", "to": {"name": name}, "isAvailable": True}
+                     for n, name in enumerate(self.board, 11)]
+            return 200, {"key": key, "fields": {f: issue[f] for f in query["fields"].split(",")}} | (
+                {"transitions": moves} if query.get("expand") == "transitions" else {}), ok
+        if rest == ["transitions"]:
+            self.move(key, self.board[int(data["transition"]["id"]) - 11], BOT)
+            return 204, b"", ok
+        if rest == ["assignee"]:
+            self.assign(key, data["accountId"], BOT)
+            return 204, b"", ok
         if not rest:
             labels = list(issue["labels"])
             for change in data["update"]["labels"]:
@@ -219,10 +263,22 @@ class FakeGitHub(Server):
             if data["head"] not in self.branches() or any(p["head"] == data["head"] for p in self.pulls):
                 return 422, {"message": "Validation Failed"}, ok
             number = len(self.pulls) + 1
-            self.pulls.append(data | {"number": number, "state": "open", "merged": False,
+            self.pulls.append(data | {"number": number, "state": "open", "merged": False, "mergeable_state": "clean",
                                       "html_url": f"https://github.example/roy/demo/pull/{number}"})
             return 201, self.pulls[-1], ok
-        return 200, self.pulls[int(path.split("/")[1]) - 1], ok
+        pull = self.pulls[int(path.split("/")[1]) - 1]
+        now = pull | {"head": {"sha": git(self.bare, "rev-parse", pull["head"])}, "base": {"ref": pull["base"]}}
+        if path.endswith("/merge"):
+            data = json.loads(body)
+            if pull["mergeable_state"] not in ("clean", "unstable", "has_hooks"):
+                return 405, {"message": "Pull Request is not mergeable"}, ok
+            if data["sha"] != now["head"]["sha"]:
+                return 409, {"message": "Head branch was modified. Review and try the merge again."}, ok
+            pull |= {"state": "closed", "merged": True}
+            return 200, {"merged": True}, ok
+        if request.command == "PATCH":
+            pull |= json.loads(body)
+        return 200, now, ok
 
     def _git(self, request, parts, body):
         expected = "Basic " + base64.b64encode(b"x-access-token:github-token-1234").decode()

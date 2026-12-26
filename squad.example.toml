@@ -12,7 +12,7 @@ url = "https://your-site.atlassian.net"
 # site = "https://your-site.atlassian.net"
 email = "agents@example.com"   # the squad's own Jira account
 token_file = "/etc/squad/jira.key"
-allowed = ["your-jira-account-id"]   # whose label starts work
+allowed = ["your-jira-account-id"]   # who may hand over work and approve it, never the squad's own
 # status_ticket = "DEMO-7"     # a ticket you watch: alerts arrive there, and an hourly sign of life
 
 [github]
@@ -44,3 +44,7 @@ base = "stage"
 image = "python:3.12-slim"
 setup = "pip install -r requirements.txt"
 test = "python3 -m unittest"
+# merge_on_approval = true     # Approved in Jira lets the squad merge into base, never into main
+
+# [projects.DEMO.statuses]     # only for a board with names of its own
+# working = "In Development"   # also: todo, ready, review, approved, done, dropped

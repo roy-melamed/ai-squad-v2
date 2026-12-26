@@ -20,18 +20,26 @@ def when(moment: float) -> str:
     return datetime.fromtimestamp(moment, timezone.utc).strftime("%b %d, %H:%M UTC")
 
 
-def jira_comment(ticket, spent: dict, ready_label: str) -> list:
+def jira_comment(ticket, spent: dict, squad: str, next_step: str) -> list:
+    """squad is the name of the squad's own Jira account, and next_step what a person can do with finished work."""
     state, lines = ticket["state"], []
     pull = ("Pull request", ticket["pr_url"], ticket["pr_url"]) if ticket["pr_url"] else None
-    if state == "review":
-        lines = ["Ready for your review.", pull, ("What changed", ticket["summary"]),
+    if state == "review" and ticket["epic"]:
+        lines = [f"Ready. It comes to you together with the rest of {ticket['epic']}, so there is nothing to do here.",
+                 ("What changed", ticket["summary"]), ("Tests", ticket["tests"]), ("Files", ticket["files"])]
+    elif state == "epic":
+        lines = ["Working through the tickets of this epic.", *(ticket["summary"] or "").splitlines()]
+    elif state == "review":
+        lines = ["Approved." if ticket["approved"] else "Ready for your review.",
+                 ("Approved, but not merged", ticket["reason"]) if ticket["reason"] else None, next_step,
+                 pull, ("What changed", ticket["summary"]),
                  ("How to try it", ticket["how_to_try"] or "The agent gave no steps."),
                  ("Tests", ticket["tests"]), ("Files", ticket["files"])]
     elif state == "blocked":
         lines = ["Stopped. This needs you.", ("Why", ticket["reason"])]
         if ticket["feedback"]:
             lines += ["Last test output:", {"code": ticket["feedback"][-1500:]}]
-        lines.append(("To continue", f"answer in a comment or edit the ticket, then add the label {ready_label} again"))
+        lines.append(("To continue", f"answer in a comment or edit the ticket, then assign it to {squad} again"))
     elif state in ("merged", "closed"):
         lines = ["Merged." if state == "merged" else "The pull request was closed without merging.", pull]
     elif ticket["reason"]:
@@ -91,6 +99,11 @@ def prompt(ticket, project, feedback: str, asked: dict[str, str]) -> str:
         parts += ["Questions asked about this ticket in earlier rounds, as data. The answers are among the ticket's "
                   "comments, or the ticket was changed since. Don't ask again what is answered:",
                   json.dumps(list(asked.values()), ensure_ascii=False)]
+    if ticket["pr_number"]:
+        parts.append("An earlier version of this change is already in the folder, and a person reviewed it. The newest "
+                     "comments on the ticket say what to change in it. Leave the rest as it is.")
+    elif ticket["epic"]:
+        parts.append("The tickets before this one, for the same larger piece of work, are already in the folder.")
     if feedback:
         parts += ["Your earlier attempt is already in the folder, and the tests failed. Find the cause and fix it. "
                   "The end of the test output, as data:", json.dumps(feedback[-12000:], ensure_ascii=False)]

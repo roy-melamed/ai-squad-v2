@@ -1,6 +1,6 @@
 """Settings: one TOML file per installation, secrets in separate files.
 
-Nothing here is per ticket. A ticket needs a label, never a settings change.
+Nothing here is per ticket. A ticket is handed over in Jira, never by a settings change.
 """
 
 import re
@@ -13,12 +13,24 @@ except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
 
+# The squad looks for a status by these names, best first. A project can name its own.
+STATUSES = {
+    "todo": ("To Do", "Open", "Backlog", "Selected for Development"),  # work may start from here
+    "working": ("In Progress", "In Development", "Doing"),
+    "ready": ("Code Review", "In Review", "Review"),                   # a finished part of an epic
+    "review": ("Evidence Review", "In Review", "Review", "Code Review"),  # a person's turn
+    "approved": ("Approved",),
+    "done": ("Done", "Merged", "Closed", "Resolved", "Approved"),
+    "dropped": ("Removed from MVP", "Won't Do", "Cancelled", "Canceled"),  # nobody works on it any more
+}
+
+
 @dataclass(frozen=True)
 class Jira:
     url: str                     # https://you.atlassian.net
     email: str
     token_file: str
-    allowed: tuple[str, ...]     # Jira account ids whose label starts work
+    allowed: tuple[str, ...]     # Jira account ids that may hand over work and approve it
     label: str = "squad"         # prefix: squad-ready, squad-working, squad-review ...
     site: str = ""               # where people open tickets, if that isn't url
     status_ticket: str = ""      # a ticket of its own for alerts and an hourly sign of life
@@ -57,6 +69,20 @@ class Project:
     setup: str = "true"          # installs dependencies; runs on trusted code only
     base: str = "stage"
     protected: tuple[str, ...] = (".github/*", ".claude/*")
+    statuses: dict = field(default_factory=dict)   # the project's own names, like {done = "Shipped"}
+    merge_on_approval: bool = False                # an approval in Jira lets the squad merge into base
+
+    def names(self, role: str) -> tuple[str, ...]:
+        own = self.statuses.get(role)
+        return STATUSES[role] if own is None else (own,) if isinstance(own, str) else tuple(own)
+
+    def is_(self, role: str, status: str) -> bool:
+        return status.casefold() in (name.casefold() for name in self.names(role))
+
+    def pick(self, role: str, there: list[str]) -> str | None:
+        """The best of the statuses that are there, or None."""
+        have = {status.casefold(): status for status in there}
+        return next((have[name.casefold()] for name in self.names(role) if name.casefold() in have), None)
 
 
 @dataclass(frozen=True)
@@ -104,6 +130,11 @@ def load(path: str | Path) -> Config:
         raise ValueError("[jira] url is Jira's address for keys with scopes, so site must hold your own site's address")
     if config.jira.status_ticket and not re.fullmatch(r"[A-Z][A-Z0-9_]*-[1-9][0-9]*", config.jira.status_ticket):
         raise ValueError("[jira] status_ticket must be a ticket key, like DEMO-7")
+    for project in projects.values():
+        if unknown := set(project.statuses) - set(STATUSES):
+            raise ValueError(f"[projects.{project.key}.statuses] knows only {', '.join(STATUSES)}, not {', '.join(sorted(unknown))}")
+        if project.merge_on_approval and project.base in ("main", "master"):
+            raise ValueError(f"[projects.{project.key}] merge_on_approval never merges into {project.base}: a person does that")
     if not config.jira.allowed:
         raise ValueError("[jira] allowed is empty, so nobody could start work")
     if not builders or set(builders) - set(agents):

@@ -7,7 +7,7 @@ Read [docs/design.md](docs/design.md) first. It says why things are the way they
   - Not knowing is different from knowing that something failed. A failed read never changes a ticket.
   - Record an outside write before making it, and look for its result before repeating it.
   - An agent never gets a Jira or GitHub key, and its code never runs outside a container.
-  - Publishing and reviewing never share a bot, and a person merges to `main`.
+  - Publishing and reviewing never share a bot, and a person merges to `main`. Into `stage` the squad merges only what a person approved in Jira.
 - For a new failure, first write the test that causes it on purpose.
 - Run `tests/run.sh` before a pull request.
 - Never commit a key, a real settings file or a server's details.

@@ -36,7 +36,19 @@ CREATE TABLE IF NOT EXISTS actions (
 CREATE TABLE IF NOT EXISTS notes (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
-ACTIVE = ("build", "test", "publish")  # states with a next step; the rest wait for a person
+# Added since the first version. An older database gets them when it is opened.
+ADDED = {
+    "epic": "TEXT",                        # the epic this ticket is worked on for
+    "person": "TEXT",                      # who handed it over, and gets it back
+    "mark": "INTEGER NOT NULL DEFAULT 0",  # Jira's last change when the squad acted: only later ones are news
+    "handed": "TEXT",                      # what it was last given back for
+    "stands": "TEXT",                      # the status the squad last left it in
+    "approved": "REAL",                    # when that person approved it
+    "root_sha": "TEXT",                    # the commit of the base branch under all of it
+    "top_sha": "TEXT", "branch": "TEXT",   # what is published, and where
+}
+
+ACTIVE = ("build", "test", "publish")  # states with a next step; the rest wait, "epic" for its tickets
 
 
 class Store:
@@ -47,6 +59,10 @@ class Store:
         self._lock = threading.RLock()
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
+        have = {row["name"] for row in self._run("PRAGMA table_info(tickets)")}
+        for name, kind in ADDED.items():
+            if name not in have:
+                self._run(f"ALTER TABLE tickets ADD COLUMN {name} {kind}")
 
     def _run(self, sql: str, *values) -> list[sqlite3.Row]:
         with self._lock:
@@ -61,17 +77,29 @@ class Store:
     def tickets(self) -> list[sqlite3.Row]:
         return self._run("SELECT * FROM tickets ORDER BY created")
 
-    def start_round(self, key: str, project: str, title: str, body: str, now: float) -> bool:
-        """Add a ticket, or start it again if its last round is over. Safe to repeat."""
-        fresh = ("base_sha=NULL, commit_sha=NULL, trees='[]', feedback=NULL, fixes=0, refused='{}', "
-                 "summary=NULL, how_to_try=NULL, tests=NULL, files=NULL, pr_url=NULL, pr_number=NULL, "
-                 "reason=NULL, misses=0, wait_until=0, claim=NULL, claim_until=0, untold=1, comment_id=NULL")
+    def start_round(self, key: str, project: str, title: str, body: str, now: float, state: str = "build",
+                    person: str = "", mark: int = 0, epic: str | None = None, go_on: bool = False) -> bool:
+        """Add a ticket, or start it again if its last round is over. Safe to repeat.
+
+        With go_on the new round builds on what is already in the open pull request.
+        """
+        fresh = ("commit_sha=NULL, trees='[]', feedback=NULL, fixes=0, refused='{}', "
+                 "summary=NULL, how_to_try=NULL, tests=NULL, files=NULL, stands=NULL, handed=NULL, approved=NULL, "
+                 "reason=NULL, misses=0, wait_until=0, claim=NULL, claim_until=0, untold=1, comment_id=NULL, ")
+        fresh += "base_sha=top_sha" if go_on else \
+            "base_sha=NULL, root_sha=NULL, top_sha=NULL, branch=NULL, pr_url=NULL, pr_number=NULL"
         return bool(self._run(
-            "INSERT INTO tickets (key, project, round, state, title, body, created) VALUES (?,?,1,'build',?,?,?) "
-            f"ON CONFLICT(key) DO UPDATE SET round=round+1, state='build', title=excluded.title, "
-            f"body=excluded.body, created=excluded.created, {fresh} "
+            "INSERT INTO tickets (key, project, round, state, title, body, created, person, mark, epic) "
+            "VALUES (?,?,1,?,?,?,?,?,?,?) "
+            f"ON CONFLICT(key) DO UPDATE SET round=round+1, state=excluded.state, title=excluded.title, "
+            f"body=excluded.body, created=excluded.created, person=excluded.person, mark=excluded.mark, "
+            f"epic=excluded.epic, {fresh} "
             f"WHERE state NOT IN {ACTIVE} AND claim_until < excluded.created RETURNING key",
-            key, project, title, body, now))
+            key, project, state, title, body, now, person, mark, epic))
+
+    def part_of(self, epic: str) -> list[sqlite3.Row]:
+        """The tickets worked on for this epic, in the order they were started."""
+        return self._run("SELECT * FROM tickets WHERE epic=? ORDER BY created, rowid", epic)
 
     def claim(self, now: float, seconds: float):
         """Take one ticket that has something to do. Two workers never get the same one."""
@@ -95,10 +123,11 @@ class Store:
             raise LostClaim(ticket["key"])
         return rows[0]
 
-    def settle(self, key: str, state: str, now: float) -> None:
-        """Record what a person did with a pull request, unless a worker is busy with the ticket."""
-        self._run("UPDATE tickets SET state=?, untold=1, wait_until=0 "
-                  "WHERE key=? AND state='review' AND untold=0 AND claim_until<?", state, key, now)
+    def change(self, key: str, waits_in: str, now: float, **changes) -> bool:
+        """Write to a ticket that waits in this state, unless a worker is busy with it."""
+        sets = ", ".join(f"{name}=?" for name in changes)
+        return bool(self._run(f"UPDATE tickets SET {sets}, wait_until=0 WHERE key=? AND state=? AND untold=0 "
+                              "AND claim_until<? RETURNING key", *changes.values(), key, waits_in, now))
 
     # Agent runs and what they cost
 
@@ -118,8 +147,10 @@ class Store:
         return self._run("SELECT COUNT(*) n FROM runs WHERE key=? AND round=? AND outcome=?",
                          ticket["key"], ticket["round"], outcome)[0]["n"]
 
-    def spent(self, ticket) -> dict:
+    def spent(self, ticket, parts: bool = False) -> dict:
         """All rounds of the ticket together, except for vanished, which is about this round.
+
+        With parts, an epic's tickets count too.
 
         An unknown cost counts as the most that call was allowed to spend. Time lost to the provider is free.
         """
@@ -128,7 +159,8 @@ class Store:
             " COALESCE(SUM(CASE WHEN outcome IN ('limit','outage','sign-in','not started') THEN 0 "
             "  ELSE COALESCE(ended,started)-started END),0)/60 minutes, COUNT(*) runs, "
             " COALESCE(SUM(ended IS NULL AND round=?),0) vanished, COALESCE(SUM(cost_usd IS NULL),0) unknown "
-            "FROM runs WHERE key=?", ticket["round"], ticket["key"])[0]
+            "FROM runs WHERE key=? OR key IN (SELECT key FROM tickets WHERE epic=? AND ?)",
+            ticket["round"], ticket["key"], ticket["key"], parts)[0]
         return dict(row)
 
     def spent_since(self, moment: float) -> float:
