@@ -1,5 +1,6 @@
 """The service as its own process: started, stopped and killed the way a server does it."""
 
+import os
 import signal
 import subprocess
 import sys
@@ -8,7 +9,9 @@ import time
 import unittest
 from pathlib import Path
 
+from squad.jira import plain
 from squad.sandbox import Docker
+from squad.store import Store
 from tests.fake_model import FakeModel
 from tests.fakes import ROY
 from tests.test_containers import ready, remove_images
@@ -23,6 +26,7 @@ url = "{jira}"
 email = "bot@example.com"
 token_file = "{folder}/jira.key"
 allowed = ["{roy}"]
+status_ticket = "DEMO-9"
 [github]
 token_file = "{folder}/github.key"
 api = "{github}"
@@ -44,6 +48,7 @@ test = "python3 -m unittest -q"
 class Service(Case):
     def setUp(self):
         super().setUp()
+        self.jira.add("DEMO-9", "How the squad is doing", "")
         calls = [*[("Write", {"file_path": f"/work/{name}", "content": text}) for name, text in GOOD.items()],
                  ("StructuredOutput", {"status": "done", "summary": "Added sub."})]
         self.model = FakeModel("hang", calls)
@@ -55,7 +60,7 @@ class Service(Case):
 
     def start(self, command="run"):
         process = subprocess.Popen([sys.executable, "-m", "squad", command, "--config", str(self.settings)],
-                                   cwd=Path(__file__).parent.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                                   cwd=Path(__file__).parent.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
         self.addCleanup(process.stdout.close)
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
@@ -89,11 +94,37 @@ class Service(Case):
         self.assertIn("Ready for your review", self.report())
         self.assertIn("3 run(s), counting each unknown cost as its limit", self.report())
 
+    def test_a_second_copy_is_refused_and_a_stop_that_reaches_everything_is_not_a_failed_run(self):
+        self.jira.label("DEMO-1")
+        first = self.start()
+        self.until(lambda: self.model.requests, "the agent to start")
+        second = self.start("once")
+        self.assertEqual(second.wait(20), 1)
+        self.assertIn("another squad is already working with", second.stdout.read())
+        os.killpg(first.pid, signal.SIGTERM)  # like Ctrl-C: Docker's client gets it at the same moment
+        self.assertEqual(first.wait(20), 0)
+        self.assertIn("Switched off", plain(self.jira.issues["DEMO-9"]["comments"][0]["body"]))
+        store = Store(self.folder / "data" / "squad.db")
+        self.addCleanup(store._db.close)
+        self.assertEqual([run["outcome"] for run in store._run("SELECT outcome FROM runs")], ["stopped"])
+
+    def test_a_restart_removes_what_a_crash_left_running(self):
+        self.settings.write_text(self.settings.read_text().replace("claim_seconds = 4", "claim_seconds = 120"))
+        self.jira.label("DEMO-1")
+        first = self.start()
+        self.until(lambda: self.model.requests, "the agent to start")
+        first.kill()
+        first.wait()
+        docker = Docker(threading.Event(), self.folder / "data")
+        self.assertTrue(docker._docker("ps", "-q", "--filter", f"name={docker.mark}").strip())
+        self.start("once").wait(30)  # the ticket is still claimed, so nothing new starts
+        self.assertEqual(docker._docker("ps", "-aq", "--filter", f"name={docker.mark}").strip(), "")
+
     def test_check_health_and_status(self):
         check = self.start("check")
         self.assertEqual(check.wait(30), 0)
         out = check.stdout.read()
-        self.assertEqual((out.count("ok "), out.count("UNSURE ")), (6, 1), out)  # the made-up agent key has an odd form
+        self.assertEqual((out.count("ok "), out.count("UNSURE ")), (7, 1), out)  # the made-up agent key has an odd form
         self.assertEqual(self.jira.issues["DEMO-1"]["comments"], [])
         self.assertEqual(self.start("health").wait(10), 1, "nothing has looked at Jira yet")
         self.assertEqual(self.start("once").wait(30), 0)

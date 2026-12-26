@@ -43,6 +43,17 @@ def jira_comment(ticket, spent: dict, ready_label: str) -> list:
     return [line for line in lines if line]
 
 
+def status_comment(running: bool, now: float, tickets, spent: float, limit: float) -> list:
+    count = {state: sum(t["state"] == state for t in tickets) for state in ("build", "test", "publish", "review", "blocked")}
+    lines = [f"Running. It last looked for work on {when(now)}.",
+             "This is renewed every hour. If that time is more than two hours old, the squad has stopped."] if running \
+        else [f"Switched off on {when(now)}. Tickets wait until it is started again."]
+    return lines + [
+        ("Tickets", f"{count['build'] + count['test'] + count['publish']} in work, {count['review']} waiting for review, "
+                    f"{count['blocked']} waiting for an answer"),
+        ("Last 24 hours", f"${spent:.2f} of at most ${limit:.2f}, at list prices")]
+
+
 def pull_body(ticket, spent: dict, ticket_url: str) -> str:
     return "\n".join([
         f"For [{ticket['key']}]({ticket_url}), built by the AI squad.", "",

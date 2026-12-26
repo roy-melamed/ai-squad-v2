@@ -3,6 +3,7 @@
 Nothing here is per ticket. A ticket needs a label, never a settings change.
 """
 
+import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
@@ -20,6 +21,7 @@ class Jira:
     allowed: tuple[str, ...]     # Jira account ids whose label starts work
     label: str = "squad"         # prefix: squad-ready, squad-working, squad-review ...
     site: str = ""               # where people open tickets, if that isn't url
+    status_ticket: str = ""      # a ticket of its own for alerts and an hourly sign of life
 
     def link(self, key: str) -> str:
         return f"{(self.site or self.url).rstrip('/')}/browse/{key}"
@@ -43,6 +45,7 @@ class Limits:
     minutes_per_ticket: float = 60
     minutes_per_test: float = 15
     fix_rounds: int = 2          # times failing tests go back to the agent
+    min_free_gb: float = 3       # with less disk space than this, no work starts
 
 
 @dataclass(frozen=True)
@@ -99,6 +102,8 @@ def load(path: str | Path) -> Config:
         raise ValueError("add at least one [projects.KEY]")
     if config.jira.url.startswith("https://api.atlassian.com") and not config.jira.site:
         raise ValueError("[jira] url is Jira's address for keys with scopes, so site must hold your own site's address")
+    if config.jira.status_ticket and not re.fullmatch(r"[A-Z][A-Z0-9_]*-[1-9][0-9]*", config.jira.status_ticket):
+        raise ValueError("[jira] status_ticket must be a ticket key, like DEMO-7")
     if not config.jira.allowed:
         raise ValueError("[jira] allowed is empty, so nobody could start work")
     if not builders or set(builders) - set(agents):

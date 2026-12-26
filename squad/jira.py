@@ -140,32 +140,36 @@ class Jira:
     def _marker(self, key: str) -> str:
         return f"AI squad report for {key}"
 
-    def _title(self, key: str, round: int) -> str:
+    def title(self, key: str, round: int) -> str:
         return f"{self._marker(key)}, round {round}"
 
-    def find_comment(self, key: str, round: int) -> str | None:
+    def put_comment(self, key: str, title: str, lines: list, known: str | None) -> str:
+        """Make our one comment with this title say this. Returns its id, to pass in as known next time."""
+        comment = known or self.find_comment(key, title)
+        if comment and self.edit_comment(key, comment, title, lines):
+            return comment
+        return self.add_comment(key, title, lines)
+
+    def find_comment(self, key: str, title: str) -> str | None:
         page = self._call("GET", f"issue/{quote(key)}/comment?maxResults=100&orderBy=-created")
         for comment in page["comments"]:
             if _who(comment.get("author")) == (self._me or self.sign_in()) \
-                    and plain(comment["body"]).split("\n")[0] == self._title(key, round):
+                    and plain(comment["body"]).split("\n")[0] == title:
                 return comment["id"]
         return None
 
-    def add_comment(self, key: str, round: int, lines: list) -> str:
-        return self._call("POST", f"issue/{quote(key)}/comment", {"body": self._document(key, round, lines)})["id"]
+    def add_comment(self, key: str, title: str, lines: list) -> str:
+        return self._call("POST", f"issue/{quote(key)}/comment", {"body": document([title, *lines])})["id"]
 
-    def edit_comment(self, key: str, comment: str, round: int, lines: list) -> bool:
+    def edit_comment(self, key: str, comment: str, title: str, lines: list) -> bool:
         """False if somebody deleted the comment."""
         try:
-            self._call("PUT", f"issue/{quote(key)}/comment/{comment}", {"body": self._document(key, round, lines)})
+            self._call("PUT", f"issue/{quote(key)}/comment/{comment}", {"body": document([title, *lines])})
             return True
         except Rejected as error:
             if error.status == 404:
                 return False
             raise
-
-    def _document(self, key: str, round: int, lines: list) -> dict:
-        return document([self._title(key, round), *lines])
 
 
 def _who(person: dict | None) -> str:

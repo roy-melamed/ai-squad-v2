@@ -56,6 +56,7 @@ class Docker:
         started = time.monotonic()
         process = subprocess.Popen(
             ["docker", "run", "--name", name, "--label", "ai-squad", "--memory", self.memory,
+             "--cpu-shares", "512",  # half the usual weight, so whatever else runs on the server goes first
              "--pids-limit", "1024", "--security-opt", "no-new-privileges",
              "--log-driver", "none",  # or endless output would fill the server's disk
              *options, *command],
@@ -77,6 +78,8 @@ class Docker:
                 self._end(process, name)
                 break
             time.sleep(0.05)
+        if process.returncode and process.returncode >= 128 and not timed_out:
+            stopped = stopped or self.stop.wait(0.5)  # Ctrl-C reaches Docker too, sometimes before it reaches us
         reader.join(10)
         if not reader.is_alive():
             process.stdout.close()
@@ -99,6 +102,11 @@ class Docker:
         process.wait()
         with contextlib.suppress(Unavailable):
             self._docker("rm", "-f", name)
+
+    def clear(self) -> None:
+        """Remove what a crash left running. Only for the one process that holds the data folder."""
+        for left in self._docker("ps", "-aq", "--filter", f"name=^/?{self.mark}-").split():
+            self._docker("rm", "-f", left)
 
     @staticmethod
     def _docker(*args: str, must: bool = False) -> str:

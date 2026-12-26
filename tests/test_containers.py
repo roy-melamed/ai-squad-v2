@@ -152,6 +152,18 @@ class Tests(Containers):
         with self.assertRaisesRegex(Unavailable, "exit code 137"):
             self.docker.test("python:3.12-slim", dataclasses.replace(self.project, test="sleep 20"), self.files(), self.name, 30)
 
+    def test_a_stop_that_reaches_docker_first_is_still_a_stop(self):
+        def both():
+            name = self.docker.name("test", self.name)
+            while not self.docker._docker("ps", "-q", "--filter", f"name={name}").strip():
+                time.sleep(0.1)
+            self.docker._docker("kill", name)
+            time.sleep(0.2)
+            self.docker.stop.set()
+        threading.Thread(target=both, daemon=True).start()
+        with self.assertRaises(Stopping):
+            self.docker.test("python:3.12-slim", dataclasses.replace(self.project, test="sleep 20"), self.files(), self.name, 30)
+
     def test_a_killed_program_is_a_failed_test(self):
         done = self.check("python3 -c 'import os; os.kill(os.getpid(), 9)'", self.files())
         self.assertEqual(done.code, 1, done.output)

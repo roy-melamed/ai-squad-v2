@@ -56,7 +56,11 @@ labelled in Jira -> build -> test -> publish -> review -> merged or closed
 | Jira or GitHub unreachable | Waits 1, 2, 4 and up to 30 minutes. Alerts after 5 failures |
 | Jira key that can only read | `squad check` finds it by sending empty writes to ticket number 0, which can't exist. During work, the log shows Jira's answer |
 | Dead Jira key | Noticed by a sign-in check, because Jira's search answers a dead key with an empty list |
-| The service itself stops | `squad health` fails, for a check that runs outside the service |
+| The service crashes | systemd starts it again after 10 seconds, then more and more slowly, up to 10 minutes |
+| The service itself stops | The hourly comment on the status ticket gets old. `squad health` fails, for a check on the same server |
+| Little disk space | No work starts below `min_free_gb`, and an alert goes out. Three images per project are kept, work folders are removed after each step, and containers write no logs |
+| A second copy is started | It refuses, because the first holds a lock on the data folder |
+| Too many tickets at once | They wait in line. `usd_per_day` limits all of them together over 24 hours |
 
 ## What the official documentation says
 
@@ -66,6 +70,9 @@ Read on 24 December 2026.
 - [Signing in on a server](https://code.claude.com/docs/en/authentication): `claude setup-token` makes a token that lasts a year and uses the plan's limits. A Console key is billed per use. The faster `--bare` mode doesn't accept the plan token, so it isn't used.
 - [Plan limits](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan): `claude -p` on a plan counts toward the plan's limits.
 - [Jira search](https://developer.atlassian.com/cloud/jira/platform/search-and-reconcile/): `/search` is gone, and `/search/jql` may lag behind recent changes.
+
+- [systemd services](https://freedesktop.org/software/systemd/man/255/systemd.service.html): `RestartSteps` and `RestartMaxDelaySec` slow down restarts. With `KillMode=mixed` only the squad gets the stop signal, so Docker's client isn't cut off first.
+- [Scoped Jira keys](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/): they last a year at most.
 
 ## Also worth knowing
 
