@@ -17,6 +17,19 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(_NoRedirect)
 
 
+def moved(url: str, headers: dict, timeout: float = 30) -> str:
+    """The address that this one points to, or nothing. Our key doesn't follow it there."""
+    if not url.startswith(("https://", "http://127.0.0.1:")):
+        raise ValueError(f"refusing to send a key over plain HTTP: {url}")
+    try:
+        with _opener.open(urllib.request.Request(url, None, {"User-Agent": "ai-squad", **headers}), timeout=timeout):
+            return ""
+    except urllib.error.HTTPError as error:
+        return error.headers.get("Location") or "" if 300 <= error.code < 400 else ""
+    except (OSError, ValueError, http.client.HTTPException):
+        return ""
+
+
 def call(method: str, url: str, headers: dict, body=None, timeout: float = 30, read: bool = True,
          file: tuple[str, bytes] | None = None):
     """Return the decoded answer (or nothing, with read=False). Raise Unavailable or Rejected."""

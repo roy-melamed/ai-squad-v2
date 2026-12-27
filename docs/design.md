@@ -33,9 +33,11 @@ With `agent_review` on, an agent decides about each ticket and a person only abo
 1. **Check.** Another run of an agent, with read-only tools, gets the ticket and the change. A bot of its own approves the pull request or asks for changes. Changes go back to the builder, twice at most, and then a person is asked.
 2. **Merge.** The publishing bot merges exactly the approved commit once GitHub allows it. If newer work reached `stage` first, the squad takes that in, and tests and reviews the result again.
 3. **Show.** In a project with a demo, the merged work is started and tried in a real browser. An agent writes the steps, and the service takes them and the pictures. The agent has no hand in what the browser reports. Another run then compares the pictures with what was asked for.
-4. **Evidence.** When all tickets of an epic are merged, the epic moves to Evidence Review with what changed, how to try it, the tests and the review of each. A person moves it to Approved.
+4. **Evidence.** When all tickets of an epic are merged, the epic moves to Evidence Review with the pictures, what a person can do now, what is limited, and links to the pull requests. A person moves it to Approved. In a project with a demo, an epic that changed nothing a person can see is finished without asking.
 
 ## Decisions worth explaining
+
+**No evidence, no question.** Asking a person to approve something they can't look at only teaches them to click. So a person is asked when there are pictures, and the comment starts with them. How the work was tested and reviewed is one click away in the pull request.
 
 **Nothing that can be seen counts before it was tried.** Tests and a review can both pass while the page is not what somebody asked for, or while the running demo is still the old one. So the squad uses the merged work in a browser first. The service, and not an agent, takes the steps and the pictures, so an agent can't claim a result that the browser didn't show. If the squad can't tell whether a change can be seen, it treats it as one that can.
 

@@ -5,6 +5,7 @@ board.py. This file only asks Jira and tells Jira.
 """
 
 import base64
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from urllib.parse import quote, urlencode
@@ -61,16 +62,21 @@ class Jira:
         self.ready = f"{settings.label}-ready"
 
     def _call(self, method: str, path: str, body=None, file=None):
-        pair = f"{self.s.email}:{secret(self.s.token_file)}".encode()
         try:
-            return http.call(method, self.s.url.rstrip("/") + "/rest/api/3/" + path,
-                             {"Authorization": "Basic " + base64.b64encode(pair).decode()}
+            return http.call(method, self._address(path), self._key()
                              | ({"X-Atlassian-Token": "no-check"} if file else {}), body, file=file)
         except Unavailable as error:
             if method != "GET" and error.status in (401, 403):
                 raise Unavailable(f"{error}. The Jira key probably can't write: a key with scopes needs write:jira-work, "
                                   "and its account needs the right to edit and comment", error.status) from None
             raise
+
+    def _address(self, path: str) -> str:
+        return self.s.url.rstrip("/") + "/rest/api/3/" + path
+
+    def _key(self) -> dict:
+        pair = f"{self.s.email}:{secret(self.s.token_file)}".encode()
+        return {"Authorization": "Basic " + base64.b64encode(pair).decode()}
 
     def sign_in(self) -> str:
         """Prove that our key works. Jira's search can't: with a dead key it just finds nothing."""
@@ -265,7 +271,11 @@ class Jira:
         return self._picture(self._call("POST", f"issue/{quote(key)}/attachments", file=(name, content))[0])
 
     def _picture(self, one: dict) -> dict:
-        return {"link": f"{(self.s.site or self.s.url).rstrip('/')}/rest/api/3/attachment/content/{one['id']}"}
+        # A comment can show a picture only by its id in Atlassian's media store. Just the place that the attachment's
+        # address points to names it. Without it, the comment has a link instead.
+        place = re.search(r"/file/([0-9a-f-]{36})/", http.moved(self._address(f"attachment/content/{one['id']}"), self._key()))
+        return {"link": f"{(self.s.site or self.s.url).rstrip('/')}/rest/api/3/attachment/content/{one['id']}",
+                "media": place[1] if place else ""}
 
     def _marker(self, key: str) -> str:
         return f"AI squad report for {key}"
@@ -275,6 +285,15 @@ class Jira:
 
     def put_comment(self, key: str, title: str, lines: list, known: str | None) -> str:
         """Make our one comment with this title say this. Returns its id, to pass in as known next time."""
+        try:
+            return self._put_comment(key, title, lines, known)
+        except Rejected:
+            if not any(isinstance(line, dict) and line.get("media") for line in lines):
+                raise
+        links = [line | {"media": ""} if isinstance(line, dict) and "media" in line else line for line in lines]
+        return self._put_comment(key, title, links, known)  # Jira wouldn't show the pictures
+
+    def _put_comment(self, key: str, title: str, lines: list, known: str | None) -> str:
         comment = known or self.find_comment(key, title)
         if comment and self.edit_comment(key, comment, title, lines):
             return comment
@@ -347,9 +366,18 @@ def _clean(text: str) -> str:
 
 
 def document(lines: list) -> dict:
-    """Paragraphs from a list of: "text", ("bold label", "text", optional link) or {"code": "text"}."""
+    """Paragraphs from a list of: "text", ("bold label", "text", optional link), {"code": "text"} or a picture, as
+    {"media": id, "caption": "text", "link": address}."""
     content = []
     for line in lines:
+        if isinstance(line, dict) and "media" in line:
+            if line["media"]:
+                content += [{"type": "paragraph", "content": [{"type": "text", "text": _clean(line["caption"]) or "Picture",
+                                                               "marks": [{"type": "strong"}]}]},
+                            {"type": "mediaSingle", "attrs": {"layout": "center"}, "content": [
+                                {"type": "media", "attrs": {"type": "file", "id": line["media"], "collection": ""}}]}]
+                continue
+            line = ("Picture", line["caption"], line["link"])
         if isinstance(line, dict):
             content.append({"type": "codeBlock", "content": [{"type": "text", "text": _clean(line["code"])}]})
             continue
