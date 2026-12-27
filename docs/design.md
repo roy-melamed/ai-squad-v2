@@ -103,6 +103,7 @@ With `agent_review` on, an agent decides about each ticket and a person only abo
 | The live feed can't be written | The work goes on. The view says where steps are missing |
 | A second copy is started | It refuses, because the first holds a lock on the data folder |
 | Too many tickets at once | They wait in line. `usd_per_day` limits all of them together over 24 hours |
+| That limit is reached | A ticket goes on as soon as its next run fits in: when older spending is more than 24 hours old, when a run cost less than was set aside for it, or right after a restart with a higher limit |
 
 ## What the official documentation says
 

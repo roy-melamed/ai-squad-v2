@@ -78,7 +78,8 @@ def jira_comment(ticket, spent: dict, squad: str, next_step: str, parts=(), show
         lines = ["Merged." if state == "merged" else "The pull request was closed without merging.", pull,
                  *(work if review else ())]
     elif ticket["reason"]:
-        lines = [("Waiting", ticket["reason"]), f"It continues by itself, next try {when(ticket['wait_until'])}."]
+        lines = [("Waiting", ticket["reason"]), "It continues by itself as soon as the limit allows."
+                 if ticket["needs_usd"] else f"It continues by itself, next try {when(ticket['wait_until'])}."]
     else:
         lines = ["Working on it."]
     if spent["runs"]:

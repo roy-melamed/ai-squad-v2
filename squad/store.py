@@ -47,7 +47,11 @@ ADDED = {
     "root_sha": "TEXT",                    # the commit of the base branch under all of it
     "top_sha": "TEXT", "branch": "TEXT",   # what is published, and where
     "verdict": "TEXT",                     # what the reviewing agent said last, about which commit
+    "needs_usd": "REAL",                   # set while it waits for this much room in the limit for 24 hours
 }
+
+# What counts against that limit: every run since a moment, and one without a known cost as the most it may cost.
+SPENT = "(SELECT COALESCE(SUM(COALESCE(cost_usd, cap_usd)),0) FROM runs WHERE started >= ?)"
 
 # States with a next step. The rest wait: "merging" for GitHub, "epic" for its tickets, the others for a person.
 ACTIVE = ("build", "test", "publish", "check", "update", "show")
@@ -103,14 +107,23 @@ class Store:
         """The tickets worked on for this epic, in the order they were started."""
         return self._run("SELECT * FROM tickets WHERE epic=? ORDER BY created, rowid", epic)
 
-    def claim(self, now: float, seconds: float):
-        """Take one ticket that has something to do. Two workers never get the same one."""
+    def claim(self, now: float, seconds: float, day_limit: float):
+        """Take one ticket that has something to do. Two workers never get the same one.
+
+        One that waits for the limit on 24 hours has something to do as soon as its next run fits in. That is only a
+        look: run_started decides.
+        """
         rows = self._run(
-            "UPDATE tickets SET claim=?, claim_until=? WHERE key = ("
+            "UPDATE tickets SET claim=?, claim_until=?, needs_usd=NULL WHERE key = ("
             f" SELECT key FROM tickets WHERE claim_until < ? AND wait_until <= ? "
+            f" AND (needs_usd IS NULL OR {SPENT} + needs_usd <= ?)"
             f" AND (state IN {ACTIVE} OR untold=1) ORDER BY created LIMIT 1) RETURNING *",
-            uuid.uuid4().hex, now + seconds, now, now)
+            uuid.uuid4().hex, now + seconds, now, now, now - 24 * 3600, day_limit)
         return rows[0] if rows else None
+
+    def look_again(self) -> None:
+        """After a start the settings may allow more, or less for one run, so what tickets waited for is out of date."""
+        self._run("UPDATE tickets SET needs_usd=NULL")
 
     def renew(self, ticket, now: float, seconds: float) -> bool:
         return bool(self._run("UPDATE tickets SET claim_until=? WHERE key=? AND claim=? RETURNING key",
@@ -138,7 +151,7 @@ class Store:
         two workers can't both take the last dollars."""
         rows = self._run(
             "INSERT INTO runs (key, round, agent, started, cap_usd) SELECT ?,?,?,?,? WHERE "
-            "(SELECT COALESCE(SUM(COALESCE(cost_usd, cap_usd)),0) FROM runs WHERE started >= ?) + ? <= ? RETURNING id",
+            f"{SPENT} + ? <= ? RETURNING id",
             ticket["key"], ticket["round"], agent, now, cap, now - 24 * 3600, cap, day_limit)
         return rows[0]["id"] if rows else None
 
@@ -166,7 +179,7 @@ class Store:
         return dict(row)
 
     def spent_since(self, moment: float) -> float:
-        return self._run("SELECT COALESCE(SUM(COALESCE(cost_usd, cap_usd)),0) usd FROM runs WHERE started >= ?", moment)[0]["usd"]
+        return self._run(f"SELECT {SPENT} usd", moment)[0]["usd"]
 
     # Outside writes
 

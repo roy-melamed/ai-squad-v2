@@ -100,6 +100,16 @@ class OneTicket(ReviewCase):
         self.go(engine, looks=3)
         self.assertEqual(self.row(engine)["state"], "merged")
 
+    def test_a_review_without_room_in_the_daily_limit_starts_as_soon_as_there_is(self):
+        self.config = dataclasses.replace(self.config, limits=Limits(usd_per_run=1, usd_per_day=1.2))
+        self.start(self.squad([writes(GOOD)]))
+        self.config = dataclasses.replace(self.config, limits=Limits(usd_per_run=1, usd_per_day=2))
+        engine = self.squad([writes(GOOD)])
+        self.assertEqual((self.row(engine)["state"], self.github.reviews), ("check", []))
+        engine.store.look_again()  # as after every start
+        self.go(engine, looks=3)
+        self.assertEqual((self.row(engine)["state"], self.verdicts()), ("merged", ["APPROVED"]))
+
     def test_a_reviewer_that_declines_merges_nothing(self):
         engine = self.squad([writes(GOOD)], [ends(Outcome.REFUSED, "no")])
         self.start(engine)
