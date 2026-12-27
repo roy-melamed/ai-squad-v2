@@ -1,10 +1,22 @@
 # AI Squad V2
 
-Assign a Jira ticket to the squad and get a tested pull request.
+Assign a Jira epic to the squad, and approve the finished result.
 
-A small service watches Jira. When someone on your list assigns a ticket to the squad's account, a coding agent writes the change, the service runs the project's own tests in a sealed container, and a pull request opens for you to review. The ticket moves on the board by itself, and a comment shows how it went. Nothing is set up per ticket.
+![You assign an epic or a ticket in Jira. For each ticket an agent builds the change, the squad runs the tests in a sealed container, and a second agent run reviews it. Mistakes go back to the builder. The squad merges into stage, tries the result in a real browser, and you approve it with the pictures.](docs/how-it-works.svg)
 
-[How it works, and why](docs/design.md)
+A small service watches Jira. When someone on your list assigns work to the squad's account, a coding agent writes each change, the service runs the project's own tests, another run of an agent reviews the pull request, and the squad merges it into `stage`. Then it tries the finished work in a real browser. You get the pictures, what you can do now and what is limited, and you decide. Only a person merges to `main`.
+
+The tickets move on the board by themselves, and a comment on each says how it went and what it cost. Nothing is set up per ticket.
+
+You choose how much the squad may do. Without the settings `agent_review` and `[projects.KEY.demo]`, it stops at a tested pull request that waits for your review.
+
+[How it works, and why](docs/design.md) · [Try it without any account](#try-it-without-any-account) · [What you do on the board](#on-the-board)
+
+## Why it tries the work itself
+
+A new page once passed its tests and its review, and its ticket was closed. The demo that people open still ran the old version, and nobody had looked. Passing tests say that the code does what the tests ask. They don't say that a person gets what they asked for. So now nothing that can be seen counts as finished until a browser has used it and a person has seen the pictures.
+
+These projects are built with it: [Backstage](https://github.com/roy-melamed/backstage-festival-assistant/tree/stage#readme), a festival assistant, and [URL Shortener](https://github.com/roy-melamed/url-shortener-api/tree/stage#readme), which the [first squad](https://github.com/roy-melamed/ai-squad) began.
 
 ## Try it without any account
 
@@ -66,6 +78,7 @@ You move and assign tickets, and need no label. "The squad" below is its Jira ac
 | Answer its question in a comment, and assign the ticket back | Starts another round with your answer |
 | Move finished work to Approved, and assign it to the squad | Merges it into `stage` and moves it to Done, if `merge_on_approval` is on |
 | Write in a comment what to change, and assign it to the squad | Changes the same pull request |
+| Move an epic, or a ticket with pictures, from Evidence Review to Approved | Finishes it. This needs `agent_review` |
 | Merge or close the pull request on GitHub | Moves the ticket to Done, or back to To Do |
 
 When the squad needs you, it assigns the ticket to you: with a question, or in Evidence Review with a pull request. The tickets of an epic wait in Code Review, and only the epic comes to you.
@@ -74,7 +87,7 @@ Only people on the `allowed` list count, by the ticket's history in Jira. A tick
 
 If you move a ticket by hand while the squad works on it, it stays where you put it until the next round or the merge. The squad looks for a status by its usual names, such as In Review where there is no Evidence Review. Boards with other names set them under `[projects.KEY.statuses]`. A missing status or a move that Jira refuses never stops the work.
 
-With `agent_review` on, you only approve epics. An agent reviews each pull request with a GitHub App of its own, and the squad merges it into `stage`. When all tickets of an epic are merged, the epic comes to you in Evidence Review with the evidence. Move it to Approved to finish it, or write a comment and assign it to the squad. A ticket without an epic goes straight to Done. The second app needs the rights to write pull requests and contents, because GitHub counts only reviews from accounts that can write. The squad uses it for reviews and nothing else. Its settings go under `[reviewer]`.
+With `agent_review` on, you only approve epics. An agent reviews each pull request with a GitHub App of its own, and the squad merges it into `stage`. When all tickets of an epic are merged, the epic comes to you in Evidence Review with the evidence. Move it to Approved to finish it, or write a comment and assign it to the squad. A ticket without an epic goes straight to Done, unless the project has a demo and the change can be seen in it. The second app needs the rights to write pull requests and contents, because GitHub counts only reviews from accounts that can write. The squad uses it for reviews and nothing else. Its settings go under `[reviewer]`.
 
 ### Finished work is tried first
 

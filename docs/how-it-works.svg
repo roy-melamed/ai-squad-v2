@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="470" viewBox="0 0 1000 470" role="img" aria-labelledby="title desc">
+  <title id="title">How AI Squad V2 works</title>
+  <desc id="desc">You assign an epic in Jira. For each ticket an agent builds the change, the project's own tests run sealed container, and another agent run reviews it. Failed tests or objections go back to the builder. The squad merges approved work into stage, tries the finished work in a real browser, and you approve it with the pictures in front of you.</desc>
+  <style>
+    text { font-family: "Helvetica Neue",Arial,"Liberation Sans",sans-serif; fill: #f3f7ff }
+    .cap { font-size: 17px; font-weight: 700; letter-spacing: 2px; fill: #a6bce7 }
+    .who { font-size: 15px; font-weight: 700; letter-spacing: 1.5px }
+    .step { font-size: 25px; font-weight: 700 }
+    .note { font-size: 18px; fill: #c4d1ec }
+    .line { fill: none; stroke: #6f8fc4; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round }
+    .back { stroke: #ffad97; stroke-dasharray: 7 7 }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0l10 5-10 5z" fill="#6f8fc4"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0l10 5-10 5z" fill="#ffad97"/></marker>
+  </defs>
+  <rect width="1000" height="470" rx="20" fill="#10213c"/>
+  <path fill="#88a8ff" d="M35 27h8v17h-8z M48 32h8v12h-8z M61 22h8v22h-8z"/>
+  <text x="84" y="43" class="cap">AI SQUAD V2</text>
+  <rect x="30" y="68" width="212" height="136" rx="12" fill="#4a3a1c" stroke="#ffd48a" stroke-width="2"/>
+  <text x="46" y="97" class="who" style="fill:#ffd48a">YOU</text>
+  <text x="46" y="132" class="step">Assign</text>
+  <text x="46" y="160" class="note">an epic or a ticket</text>
+  <text x="46" y="184" class="note">to the squad in Jira</text>
+  <rect x="273" y="68" width="212" height="136" rx="12" fill="#1a3052" stroke="#395171" stroke-width="2"/>
+  <text x="289" y="97" class="who" style="fill:#a6bce7">AGENT</text>
+  <text x="289" y="132" class="step">Build</text>
+  <text x="289" y="160" class="note">one ticket at a time,</text>
+  <text x="289" y="184" class="note">no access to GitHub</text>
+  <rect x="516" y="68" width="212" height="136" rx="12" fill="#1a3052" stroke="#395171" stroke-width="2"/>
+  <text x="532" y="97" class="who" style="fill:#a6bce7">SQUAD</text>
+  <text x="532" y="132" class="step">Test</text>
+  <text x="532" y="160" class="note">sealed container,</text>
+  <text x="532" y="184" class="note">no network</text>
+  <rect x="758" y="68" width="212" height="136" rx="12" fill="#1a3052" stroke="#395171" stroke-width="2"/>
+  <text x="774" y="97" class="who" style="fill:#a6bce7">SECOND AGENT</text>
+  <text x="774" y="132" class="step">Review</text>
+  <text x="774" y="160" class="note">the change against</text>
+  <text x="774" y="184" class="note">the ticket</text>
+  <path class="line" marker-end="url(#a)" d="M247 136H267"/>
+  <path class="line" marker-end="url(#a)" d="M490 136H510"/>
+  <path class="line" marker-end="url(#a)" d="M733 136H752"/>
+  <path class="line back" marker-end="url(#b)" d="M622 210V232H379V212"/><path class="line back" d="M820 210V232H622"/>
+  <text x="396" y="257" class="note" style="fill:#ffad97">Something is wrong: back to the builder</text>
+  <rect x="30" y="300" width="290" height="136" rx="12" fill="#1a3052" stroke="#395171" stroke-width="2"/>
+  <text x="46" y="329" class="who" style="fill:#a6bce7">SQUAD</text>
+  <text x="46" y="364" class="step">Merge</text>
+  <text x="46" y="392" class="note">exactly the reviewed commit</text>
+  <text x="46" y="416" class="note">into stage, never into main</text>
+  <rect x="355" y="300" width="290" height="136" rx="12" fill="#1a3052" stroke="#395171" stroke-width="2"/>
+  <text x="371" y="329" class="who" style="fill:#a6bce7">SQUAD</text>
+  <text x="371" y="364" class="step">Try it</text>
+  <text x="371" y="392" class="note">as a person would, in a real</text>
+  <text x="371" y="416" class="note">browser, and take pictures</text>
+  <rect x="680" y="300" width="290" height="136" rx="12" fill="#4a3a1c" stroke="#ffd48a" stroke-width="2"/>
+  <text x="696" y="329" class="who" style="fill:#ffd48a">YOU</text>
+  <text x="696" y="364" class="step">Approve</text>
+  <text x="696" y="392" class="note">the result, with the pictures</text>
+  <text x="696" y="416" class="note">and its limits in front of you</text>
+  <path class="line" marker-end="url(#a)" d="M920 210V278H175V294"/>
+  <path class="line" marker-end="url(#a)" d="M325 368H349"/>
+  <path class="line" marker-end="url(#a)" d="M650 368H674"/>
+</svg>
