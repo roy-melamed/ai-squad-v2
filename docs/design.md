@@ -4,6 +4,8 @@
 
 A Jira ticket nobody has set up is assigned to the squad and becomes a tested pull request into `stage`, with no settings changed.
 
+![The whole way of an epic, with an agent as reviewer and a demo](how-it-works.svg)
+
 `tests/test_engine.py`, class `PassMark`, is that sentence as a test. `tests/test_containers.py` repeats it with real containers and the real Claude Code program.
 
 ## How a ticket travels
@@ -34,6 +36,8 @@ With `agent_review` on, an agent decides about each ticket and a person only abo
 4. **Evidence.** When all tickets of an epic are merged, the epic moves to Evidence Review with what changed, how to try it, the tests and the review of each. A person moves it to Approved.
 
 ## Decisions worth explaining
+
+**Nothing that can be seen counts before it was tried.** Tests and a review can both pass while the page is not what somebody asked for, or while the running demo is still the old one. So the squad uses the merged work in a browser first. The service, and not an agent, takes the steps and the pictures, so an agent can't claim a result that the browser didn't show. If the squad can't tell whether a change can be seen, it treats it as one that can.
 
 **Python, standard library only.** Ubuntu 24.04 already has Python 3.12, the earlier version was in Python too, and there is nothing to install or keep patched. Only Python 3.10 needs one small package, to read the settings file.
 
@@ -81,6 +85,9 @@ With `agent_review` on, an agent decides about each ticket and a person only abo
 
 | Problem | What happens |
 | --- | --- |
+| The finished app doesn't start, or a step fails in the browser | The steps are written again, three times at most. Then the ticket goes to a person with the reason |
+| The pictures show something wrong | The ticket goes to a person with the pictures and the reason |
+| The running demo can't be brought up to date | The report says so. The work itself goes on |
 | Usage limit | Uses the next provider, or waits until the reset time that Claude reports |
 | Outage | Waits 5 minutes, then longer, up to an hour. Alerts after 5 failures |
 | Expired sign-in or no credit | Alerts once, tries again every 15 minutes, and continues once the key works |
@@ -113,7 +120,6 @@ Read on 24 December 2026.
 - [Signing in on a server](https://code.claude.com/docs/en/authentication): `claude setup-token` makes a token that lasts a year and uses the plan's limits. A Console key is billed per use. The faster `--bare` mode doesn't accept the plan token, so it isn't used.
 - [Plan limits](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan): `claude -p` on a plan counts toward the plan's limits.
 - [Jira search](https://developer.atlassian.com/cloud/jira/platform/search-and-reconcile/): `/search` is gone, and `/search/jql` may lag behind recent changes.
-
 - [systemd services](https://freedesktop.org/software/systemd/man/255/systemd.service.html): `RestartSteps` and `RestartMaxDelaySec` slow down restarts. With `KillMode=mixed` only the squad gets the stop signal, so Docker's client isn't cut off first.
 - [Jira scopes](https://developer.atlassian.com/cloud/jira/platform/scopes-for-oauth-2-3LO-and-forge-apps/): `write:jira-work` covers creating and editing issues. The documentation doesn't name moving and assigning one by one, so `squad check` proves them.
 - [Scoped Jira keys](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/): they last a year at most.
