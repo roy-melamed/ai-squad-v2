@@ -27,6 +27,7 @@ from .errors import Stopping, Unavailable
 TEST = 'mkdir -p /work && cd /work && tar -xf - || exit 125; sh -c "$SQUAD_CMD"; code=$?; [ $code = 125 ] || [ $code -ge 128 ] && code=1; exit $code'
 KEEP_OUTPUT = 2_000_000  # bytes
 KEEP_IMAGES = 3
+ASK_TWICE = 5  # seconds that a program gets to end by itself, two times
 # After setup, remove the project's files and keep only what setup added, such as
 # node_modules. Otherwise a file the agent deleted would still be there in the tests.
 KEEP_ONLY_NEW = "; code=$?; tar -tf /base.tar | while IFS= read -r f; do [ -d \"$f\" ] || rm -f -- \"$f\"; done; exit $code"
@@ -50,8 +51,13 @@ class Docker:
         return f"{self.mark}-{kind}-{what}".lower()
 
     def run(self, name: str, options: list[str], command: list[str], seconds: float,
-            stdin=subprocess.DEVNULL, env: dict | None = None, cancel: threading.Event | None = None) -> Exit:
-        """Run one container to its end, or remove it at the time limit or on shutdown."""
+            stdin=subprocess.DEVNULL, env: dict | None = None, cancel: threading.Event | None = None,
+            watch=None, ask: str = "") -> Exit:
+        """Run one container to its end, or remove it at the time limit or on shutdown.
+
+        watch gets the output as it comes. It must not wait for anything, or the container waits too.
+        ask is a signal that lets the program end by itself on a shutdown, and say so in its output.
+        """
         self._docker("rm", "-f", name)  # a leftover from before a crash
         started = time.monotonic()
         process = subprocess.Popen(
@@ -68,6 +74,9 @@ class Docker:
                 tail.extend(piece)
                 if len(tail) > 2 * KEEP_OUTPUT:
                     del tail[:-KEEP_OUTPUT]
+                if watch:
+                    with contextlib.suppress(Exception):  # nobody watching well is no reason to stop
+                        watch(piece)
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
         timed_out = stopped = False
@@ -75,6 +84,8 @@ class Docker:
             stopped = self.stop.is_set() or bool(cancel and cancel.is_set())
             timed_out = time.monotonic() - started > seconds
             if stopped or timed_out:
+                if stopped and ask:
+                    self._ask(process, name, ask)
                 self._end(process, name)
                 break
             time.sleep(0.05)
@@ -83,12 +94,21 @@ class Docker:
         reader.join(10)
         if not reader.is_alive():
             process.stdout.close()
-        if stopped:
-            raise Stopping()
         output = bytes(tail[-KEEP_OUTPUT:]).decode("utf-8", "replace")
+        if stopped:
+            raise Stopping(output)
         if process.returncode == 125 and not timed_out:
             raise Unavailable(f"the container could not start: {output.strip()[-300:]}")
         return Exit(process.returncode, output, time.monotonic() - started, timed_out)
+
+    def _ask(self, process, name: str, signal: str) -> None:
+        """The second time is for a program that wasn't ready to listen yet."""
+        with contextlib.suppress(Unavailable):
+            for _ in range(2):
+                self._docker("kill", "--signal", signal, name)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(ASK_TWICE)
+                    return
 
     def _end(self, process, name: str) -> None:
         """Remove the container until it stays gone. A stop can arrive just before the container exists."""

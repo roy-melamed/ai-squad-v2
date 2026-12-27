@@ -603,6 +603,31 @@ class CrashesAndDuplicates(Case):
         self.go(again)  # no waiting for the claim to run out
         self.assertEqual(self.row(again)["state"], "review")
 
+    def stopped(self, times, cost):
+        """The squad is stopped again and again while the agent works on the same ticket."""
+        limits = Limits(usd_per_run=1.0, usd_per_ticket=2.0, usd_per_day=4.0)
+        for _ in range(times):
+            def interrupted(task, cancel):
+                engine.stop.set()
+                raise Stopping(cost_usd=cost)
+            engine = self.engine(ScriptedAgent("one", interrupted), limits=limits)
+            engine.poll()
+            engine.work()
+        engine = self.engine(ScriptedAgent("one", writes(GOOD)), limits=limits)
+        self.go(engine)
+        return engine
+
+    def test_many_stops_cost_only_what_was_really_spent(self):
+        engine = self.stopped(8, 0.1)
+        self.assertEqual(self.row(engine)["state"], "review", self.row(engine)["reason"])
+        self.assertAlmostEqual(engine.store.spent(self.row(engine))["usd"], 8 * 0.1 + 0.25)
+
+    def test_the_limit_still_holds_when_nobody_knows_the_cost(self):
+        self.assertBlocked(self.stopped(2, None), "it reached the limit for one ticket")
+
+    def test_the_limit_still_holds_for_known_costs(self):
+        self.assertBlocked(self.stopped(4, 0.5), "it reached the limit for one ticket")
+
     def test_a_fault_in_the_squad_stops_one_ticket_and_not_the_rest(self):
         self.jira.add("DEMO-2", "Second", "text")
         self.jira.label("DEMO-2")

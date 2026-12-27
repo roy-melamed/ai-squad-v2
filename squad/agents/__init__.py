@@ -9,7 +9,7 @@ import threading
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Protocol
+from typing import Callable, Protocol
 
 
 LEVELS = ("light", "standard", "heavy")
@@ -36,6 +36,9 @@ class Task:
     seconds: float
     level: str = "standard"   # how hard the work is: one of LEVELS. The connector picks the model
     review: bool = False     # only look, and return DONE with approved set and the reasons as text
+    # For whoever watches, and optional. live(steps) returns a function that takes the agent's output as bytes, in
+    # pieces of any size, and never waits. steps(line) turns one line into pairs like ("reads", "app.py") or ("says", ...).
+    live: Callable = lambda steps: None
 
 
 @dataclass(frozen=True)
@@ -52,6 +55,8 @@ class Result:
 class Agent(Protocol):
     name: str
 
+    # On cancel, or when the squad stops, end the agent and raise Stopping. Give it the most that the agent can have
+    # cost by then, if you can find out. Otherwise the run counts with its whole limit, task.usd.
     def run(self, task: Task, cancel: threading.Event) -> Result: ...
 
     # Optional: check_key() -> str looks at the agent's key file without using it. It raises

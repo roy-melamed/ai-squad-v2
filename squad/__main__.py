@@ -1,4 +1,4 @@
-"""Commands: run, once, status, health, check."""
+"""Commands: run, once, watch, status, health, check."""
 
 import argparse
 import contextlib
@@ -19,6 +19,7 @@ from .jira import Jira
 from .report import when
 from .sandbox import Docker
 from .store import Store
+from .watch import watch
 
 
 def build(config, stop) -> Engine:
@@ -65,7 +66,11 @@ def only_one(engine: Engine):
             sys.exit(f"another squad is already working with {engine.config.data}")
         with contextlib.suppress(Unavailable):
             engine.sandbox.clear()
-        yield
+        engine.feed.write(kind="squad", text="started")
+        try:
+            yield
+        finally:
+            engine.feed.write(kind="squad", text="stopped")
 
 
 def status(engine: Engine) -> None:
@@ -129,7 +134,7 @@ def board(engine: Engine, project) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="squad", description="Turns Jira tickets into tested pull requests.")
-    parser.add_argument("command", choices=["run", "once", "status", "health", "check"])
+    parser.add_argument("command", choices=["run", "once", "watch", "status", "health", "check"])
     parser.add_argument("--config", default="squad.toml")
     parser.add_argument("--max-age", type=int, default=600, help="for health: seconds without a look at Jira")
     options = parser.parse_args()
@@ -137,7 +142,10 @@ def main() -> int:
     stop = threading.Event()
     for name in (signal.SIGTERM, signal.SIGINT):
         signal.signal(name, lambda *_: stop.set())
-    engine = build(load(options.config), stop)
+    config = load(options.config)
+    if options.command == "watch":  # needs only the feed: no key, no database and no Docker
+        return watch(config.data, stop)
+    engine = build(config, stop)
     if options.command == "health":
         return health(engine, options.max_age)
     if options.command == "check":

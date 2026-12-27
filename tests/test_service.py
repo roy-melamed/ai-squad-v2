@@ -94,6 +94,25 @@ class Service(Case):
         self.assertIn("Ready for your review", self.report())
         self.assertIn("3 run(s), counting each unknown cost as its limit", self.report())
 
+    def test_restarted_again_and_again_with_small_limits_and_still_delivered(self):
+        self.settings.write_text(self.settings.read_text() + "[limits]\nusd_per_run = 1.0\nusd_per_ticket = 2.0\nusd_per_day = 4.0\n")
+        self.jira.label("DEMO-1")
+        for _ in range(4):
+            seen = len(self.model.requests)
+            service = self.start()
+            self.until(lambda: len(self.model.requests) > seen, "the agent to start")
+            service.send_signal(signal.SIGTERM)
+            self.assertEqual(service.wait(20), 0)
+        self.model.mode = "work"
+        last = self.start()
+        self.until(lambda: self.jira.issues["DEMO-1"]["labels"] == ["squad-review"], "the review")
+        last.send_signal(signal.SIGTERM)
+        last.wait(20)
+        store = Store(self.folder / "data" / "squad.db")
+        self.addCleanup(store._db.close)
+        runs = store._run("SELECT outcome, cost_usd FROM runs")
+        self.assertEqual([(run["outcome"], run["cost_usd"]) for run in runs[:4]], [("stopped", 0.1)] * 4)
+
     def test_a_second_copy_is_refused_and_a_stop_that_reaches_everything_is_not_a_failed_run(self):
         self.jira.label("DEMO-1")
         first = self.start()
@@ -119,6 +138,21 @@ class Service(Case):
         self.assertTrue(docker._docker("ps", "-q", "--filter", f"name={docker.mark}").strip())
         self.start("once").wait(30)  # the ticket is still claimed, so nothing new starts
         self.assertEqual(docker._docker("ps", "-aq", "--filter", f"name={docker.mark}").strip(), "")
+
+    def test_watching_from_another_terminal(self):
+        view = self.start("watch")  # before the squad ever ran
+        self.model.mode = "work"
+        self.jira.label("DEMO-1")
+        self.assertEqual(self.start("once").wait(45), 0)
+        time.sleep(1)
+        view.send_signal(signal.SIGINT)
+        self.assertEqual(view.wait(10), 0)
+        out = " ".join(view.stdout.read().split())
+        order = ["No agent is at work", "The squad started", "DEMO-1 builder starts: Add subtraction (claude, standard)",
+                 "writes sub.py", "writes test_sub.py", "finished, $", "Added sub.", "No agent is at work", "The squad stopped"]
+        for words in order:
+            self.assertIn(words, out)
+            out = out.split(words, 1)[1]
 
     def test_check_health_and_status(self):
         check = self.start("check")

@@ -64,11 +64,17 @@ With `agent_review` on, an agent decides about each ticket and a person only abo
 
 **Money is set aside first.** Each call is recorded with its cost limit before it starts. If the real cost never arrives, the limit counts as spent. A ticket's limit covers all its rounds, so handing it over again never resets it.
 
+**A stop asks first.** When the service stops, it tells the agent to end by itself, and removes the container after ten seconds at most. Claude then still reports its cost. That report leaves out the answer it was writing at that moment, so a bit more is counted, never less. Otherwise a few updates of the squad on one afternoon would use up the limits of the ticket in work, although hardly anything was spent, and the ticket would wait for a person. A crash gives no such report, so there the whole limit counts, and after three in one round a person is asked, because the ticket may be the cause.
+
 **A question stays with its answer.** Each round has its own comment, so a question isn't overwritten by the next report. The next round's prompt repeats the question, because an answer may only say "yes".
 
 **The ticket says how hard the work is, the settings say which model that means.** Whoever writes the ticket knows the work best, so a label picks light, standard or heavy. The engine passes on only that word, so another provider can map it to its own models.
 
 **Any provider.** `squad/agents/__init__.py` is the whole contract: a task goes in, and one of nine outcomes comes out. The engine never mentions Claude.
+
+**Watching never gets in the way.** Each agent's output also goes to a feed, two files of at most 2 MB in the data folder that only the service's user can read. It is handed over without waiting, and a thread of its own writes it. So if the disk is full or hangs, or nobody understands the output, entries are missing from the feed and the run goes on. The end of a run waits for it two seconds at most.
+
+**The feed shows names and words, not contents.** It has the files and patterns an agent names, and what it says, but never what is in a file or what a tool answered. The squad's own keys are taken out, and so is anything that looks like a common kind of key. An agent that wanted to could still spell a key in a way that nobody recognizes, so the feed stays on the server. Control characters are removed twice, when the feed is written and when it is shown, because a ticket is text from outside and a terminal obeys what it is sent.
 
 ## When something goes wrong
 
@@ -79,7 +85,8 @@ With `agent_review` on, an agent decides about each ticket and a person only abo
 | Expired sign-in or no credit | Alerts once, tries again every 15 minutes, and continues once the key works |
 | Model refuses | Asks the next provider once, then a person, with the reason |
 | Agent stuck or looping | Stops at the time or cost limit, or when the same change comes back twice |
-| Crash or restart | Continues from the database, and removes the container it left behind |
+| Stop, restart or reboot | Asks the agent what it has spent, and continues with the same step after the start |
+| Crash | Continues from the database, and removes the container it left behind |
 | Something else stops a container | Not counted as a failed test. Waits and runs it again |
 | Jira or GitHub unreachable | Waits 1, 2, 4 and up to 30 minutes. Alerts after 5 failures |
 | Jira key that can only read | `squad check` finds it by sending empty writes to ticket number 0, which can't exist. During work, the log shows Jira's answer |
@@ -92,6 +99,7 @@ With `agent_review` on, an agent decides about each ticket and a person only abo
 | The service crashes | systemd starts it again after 10 seconds, then more and more slowly, up to 10 minutes |
 | The service itself stops | The hourly comment on the status ticket gets old. `squad health` fails, for a check on the same server |
 | Little disk space | No work starts below `min_free_gb`, and an alert goes out. Three images per project are kept, work folders are removed after each step, and containers write no logs |
+| The live feed can't be written | The work goes on. The view says where steps are missing |
 | A second copy is started | It refuses, because the first holds a lock on the data folder |
 | Too many tickets at once | They wait in line. `usd_per_day` limits all of them together over 24 hours |
 
