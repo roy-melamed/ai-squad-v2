@@ -11,7 +11,7 @@ import re
 import threading
 
 from ..config import secret
-from ..errors import Unavailable
+from ..errors import Stopping, Unavailable
 from . import Outcome, Result, Task
 
 ANSWER = {
@@ -35,6 +35,11 @@ VERDICT = {
     },
     "required": ["verdict", "reasons"],
 }
+
+
+# The words for a step, and the part of it that says which file or what for.
+SHOWN = {"Read": ("reads", "file_path"), "Edit": ("edits", "file_path"), "Write": ("writes", "file_path"),
+         "Glob": ("looks for files named", "pattern"), "Grep": ("searches for", "pattern")}
 
 
 class Claude:
@@ -79,23 +84,66 @@ class Claude:
                    "-e", self.variable, "-e", "HOME=/tmp", "-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
                    *self.options, self.image]
         with prompt.open("rb") as stdin:
-            done = self.docker.run(self.docker.name("agent", task.name), options,
-                                   self.command(task.usd, task.level, task.review), task.seconds, stdin, {self.variable: secret(self.key_file)}, cancel)
+            try:
+                done = self.docker.run(self.docker.name("agent", task.name), options,
+                                       self.command(task.usd, task.level, task.review), task.seconds, stdin, {self.variable: secret(self.key_file)}, cancel,
+                                       task.live(steps), ask="INT")
+            except Stopping as stop:
+                raise Stopping(cost_usd=cut_off(stop.output, task.usd)) from None
         if done.timed_out:
             return Result(Outcome.TIMEOUT, f"Claude was still working after {task.seconds / 60:.0f} minutes")
         return read(done.output)
 
 
-def read(output: str) -> Result:
-    """Turn Claude Code's stream of JSON lines into a Result."""
-    final, retry_at = None, None
+def steps(line: str) -> list[tuple[str, str]]:
+    """What one line of Claude Code's output shows of its work. Never what is in a file."""
+    event = json.loads(line)
+    if event.get("type") not in ("assistant", "user"):
+        return []
+    found = []
+    for block in event["message"]["content"]:
+        if block["type"] == "text" and event["type"] == "assistant":
+            found.append(("says", block["text"]))
+        elif block["type"] == "tool_use" and block["name"] != "StructuredOutput":  # that is the answer, shown at the end
+            kind, detail = SHOWN.get(block["name"], ("uses", ""))
+            found.append((kind, str(block["input"].get(detail, "")).removeprefix("/work/") if detail else block["name"]))
+        elif block["type"] == "tool_result" and block.get("is_error"):
+            found.append(("gets", "an error from that step"))
+    return found
+
+
+def _events(output: str):
     for line in output.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
             continue  # a warning, or a line cut off at the start of the kept output
-        if not isinstance(event, dict):
-            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def cut_off(output: str, cap: float) -> float | None:
+    """What a run that was told to stop can have cost, from Claude Code's own last line. None if that never came.
+
+    That line leaves out the answer that Claude was writing at that moment. So one more like the average is
+    added, or a tenth of the limit if that is more.
+    """
+    said, final = set(), {}
+    for event in _events(output):
+        if event.get("type") == "result":
+            final = event
+        elif event.get("type") == "assistant":
+            said.add(event["message"].get("id"))
+    cost = final.get("total_cost_usd")
+    if not isinstance(cost, (int, float)) or not final.get("is_error"):
+        return cost  # unknown, or it had finished
+    return max(cost, min(cap, cost + max(cap / 10, cost / max(len(said), 1))))
+
+
+def read(output: str) -> Result:
+    """Turn Claude Code's stream of JSON lines into a Result."""
+    final, retry_at = None, None
+    for event in _events(output):
         if event.get("type") == "result":
             final = event
         elif event.get("type") == "rate_limit_event" and event["rate_limit_info"].get("status") == "rejected":

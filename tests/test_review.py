@@ -7,8 +7,9 @@ from pathlib import Path
 
 from squad.agents import Outcome
 from squad.agents.claude import Claude, read
-from squad.config import Reviewer, load
-from tests.fakes import BOT, ROY, STRANGER, ScriptedAgent, ends, git, says, writes
+from squad.config import Limits, Reviewer, load
+from squad.errors import Stopping
+from tests.fakes import BOT, ROY, STRANGER, LocalSandbox, ScriptedAgent, ends, git, says, writes
 from tests.test_board import MORE, BoardCase
 from tests.test_engine import BAD, GOOD
 
@@ -410,6 +411,61 @@ class Epics(ReviewCase):
 
     def test_a_crash_at_the_writes_between_those(self):
         self.crash(7)
+
+    def test_a_stop_in_the_middle_of_any_step_continues_after_the_restart(self):
+        """An update of the squad stops it. Whatever it was doing for an epic goes on, and nothing is done twice."""
+        at = 0
+        while self.stopped_epic(lambda step, seen: step == at):
+            at += 1
+        self.assertGreater(at, 6)
+
+    def test_a_stop_during_every_single_step_of_an_epic(self):
+        """Builder, setup, tests and reviewer, each cut off once, with small limits. Nobody is needed."""
+        self.config = dataclasses.replace(self.config, limits=Limits(usd_per_run=1.0, usd_per_ticket=2.0, usd_per_day=4.0))
+        stops = self.stopped_epic(lambda step, seen: seen % 2 == 0, self.config.limits)
+        self.assertGreater(stops, 6)
+
+    def stopped_epic(self, when, limits=Limits()) -> int:
+        """Work through an epic. when(step, seen) says whether the squad is stopped as this step begins: step counts
+        all of them, seen those of the same kind."""
+        self.tearDown()
+        self.doCleanups()
+        self.setUp()
+        self.config = dataclasses.replace(self.config, limits=limits)
+        self.hand_over("DEMO-10")
+        steps, stops = [], []
+
+        def may_stop(engine, name, call):
+            def wrapper(*args, **more):
+                steps.append(name)
+                if when(len(steps) - 1, steps.count(name) - 1):
+                    stops.append(name)
+                    engine.stop.set()  # the signal arrives, and the container is asked to end
+                    raise Stopping(cost_usd=0.1)
+                return call(*args, **more)
+            return wrapper
+        while True:
+            build = lambda task, cancel: writes(MORE if (task.folder / "sub.py").exists() else GOOD)(task, cancel)
+            engine = self.squad([build])
+            engine.sandbox = LocalSandbox()
+            for owner, name, what in ((engine.agents["one"], "run", "builder"), (engine.agents["critic"], "run", "reviewer"),
+                                      (engine.sandbox, "test", "tests"), (engine.sandbox, "prepare", "setup")):
+                setattr(owner, name, may_stop(engine, what, getattr(owner, name)))
+            for _ in range(8):
+                engine.poll()
+                while not engine.stop.is_set() and engine.work():  # as the service does it
+                    pass
+                self.clock.forward(60)
+                if engine.stop.is_set():
+                    break
+            else:
+                break
+        with self.subTest(stops=stops):
+            self.assertEqual([self.jira.at(k) for k in ("DEMO-11", "DEMO-12", "DEMO-10")],
+                             [("Done", BOT), ("Done", BOT), ("Evidence Review", ROY)])
+            self.assertEqual((len(self.github.pulls), self.verdicts()), (2, ["APPROVED"] * 2))
+            self.assertEqual(self.stage("sub.py"), GOOD["sub.py"].strip())
+        return len(stops)
 
     def crash(self, number):
         class Killed(BaseException):

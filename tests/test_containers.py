@@ -5,6 +5,7 @@ the image from ops/claude.Dockerfile and python:3.12-slim; otherwise these are s
 """
 
 import dataclasses
+import json
 import shutil
 import subprocess
 import threading
@@ -18,6 +19,7 @@ from squad.agents import Outcome, Task
 from squad.agents.claude import Claude
 from squad.config import Project
 from squad.errors import Stopping, Unavailable
+from squad.feed import Feed
 from squad.sandbox import Docker
 from tests.fake_model import FakeModel
 from tests.fakes import git
@@ -218,6 +220,70 @@ class RealClaudeCode(Containers):
         self.assertFalse({tool["name"] for tool in model.requests[0]["tools"]} & {"Edit", "Write", "Bash"})
         self.assertIn("x = 41", str(model.requests[-1]["messages"]))
         self.assertEqual([file.name for file in folder.iterdir()], ["calc.py"])
+
+    def test_its_steps_show_while_it_works_without_file_contents_or_keys(self):
+        class Calls(list):  # the second call waits until the first one has been seen
+            seen = threading.Event()
+
+            def __getitem__(self, n):
+                return super().__getitem__(n) if not n or self.seen.wait(30) else None
+        model = FakeModel("work", Calls([
+            ("Read", {"file_path": "/work/calc.py"}), ("Read", {"file_path": "/etc/passwd"}),
+            ("Write", {"file_path": "/work/new.py", "content": "agent-token-1234 SECRET"}), ("Grep", {"pattern": "agent-token-1234"}),
+            ("StructuredOutput", {"status": "done", "summary": "Added it."})]))
+        feed, folder = Feed(self.folder), self.files(calc_py="x = 41\n")
+        live = feed.follow(lambda: ["agent-token-1234"], run=1)
+
+        def watch():
+            while not (feed.path.exists() and "calc.py" in feed.path.read_text()):
+                time.sleep(0.05)
+            Calls.seen.set()
+        threading.Thread(target=watch, daemon=True).start()
+        result = self.claude(model).run(Task(self.name, "Do it.", folder, 2.0, 60, live=live), threading.Event())
+        live.end("done", result.text)
+        self.assertTrue(Calls.seen.is_set())
+        self.assertIs(result.outcome, Outcome.DONE, result.text)
+        shown = [(entry["kind"], entry.get("text")) for entry in map(json.loads, feed.path.read_text().split("\n")[1:-1])]
+        self.assertEqual(shown, [("start", None), ("reads", "calc.py"), ("reads", "/etc/passwd"), ("gets", "an error from that step"),
+                                 ("writes", "new.py"), ("searches for", "[key]"), ("end", "Added it.")])
+
+    def stop_in_the_middle(self, asked, end):
+        """End Claude while it waits for its answer number asked + 1."""
+        class Calls(list):
+            def __getitem__(self, n):
+                return super().__getitem__(n) if n < asked else time.sleep(20)
+        model = FakeModel("work", Calls([("Glob", {"pattern": f"*{n}"}) for n in range(5)]))
+
+        def stop():
+            while len(model.requests) <= asked:
+                time.sleep(0.05)
+            end()
+        threading.Thread(target=stop, daemon=True).start()
+        started = time.monotonic()
+        with self.assertRaises(Stopping) as stopped:
+            self.ask(model, usd=5.0)
+        self.assertLess(time.monotonic() - started, 25)
+        self.assertEqual(self.docker._docker("ps", "-aq", "--filter", f"name={self.docker.mark}").strip(), "")
+        return stopped.exception.cost_usd
+
+    def test_a_stopped_claude_says_what_it_spent(self):
+        # Each answer of the stand-in costs $0.105. The one that was cut off is counted as a tenth of the limit.
+        self.assertAlmostEqual(self.stop_in_the_middle(2, self.docker.stop.set), 0.21 + 0.5)
+
+    def test_a_claude_stopped_at_its_first_question(self):
+        self.assertAlmostEqual(self.stop_in_the_middle(0, self.docker.stop.set), 0.5)
+
+    def test_a_claude_that_cannot_answer_any_more_has_an_unknown_cost(self):
+        def both():
+            self.docker._docker("kill", self.docker.name("agent", self.name))
+            self.docker.stop.set()
+        self.assertIsNone(self.stop_in_the_middle(1, both))
+
+    def test_a_watcher_that_fails_changes_nothing(self):
+        def broken(piece):
+            raise RuntimeError("odd")
+        done = self.docker.run(self.docker.name("test", self.name), ["--rm"], ["python:3.12-slim", "seq", "50000"], 30, watch=broken)
+        self.assertEqual((done.code, done.output.split()[-1]), (0, "50000"))
 
     def test_a_usage_limit_comes_with_its_reset_time(self):
         resets = int(time.time()) + 7200

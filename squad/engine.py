@@ -32,6 +32,7 @@ from .agents import Outcome, Task
 from .board import Board
 from .config import Config, Project, secret
 from .errors import LostClaim, NeedsPerson, Rejected, Stopping, Unavailable
+from .feed import Feed
 from .github import GitHub
 from .repo import Repo
 from .store import ACTIVE, Store
@@ -52,6 +53,7 @@ class Engine:
         self.config, self.store, self.jira, self.github = config, store, jira, github
         self.sandbox, self.agents, self.clock = sandbox, agents, clock
         self.stop = stop or threading.Event()
+        self.feed = Feed(config.data)
         self.board = Board(config, store, jira, github, clock, self.alert)
         self.steps = {"build": self._build, "test": self._test, "publish": self._publish, "check": self._check,
                       "update": self._update}
@@ -333,15 +335,26 @@ class Engine:
             self.alert("day", why)
             raise Paused(self.clock() + 3600, why)
         log.info("%s run %d with %s (%s), at most $%.2f", ticket["key"], run, agent.name, task.level, usd)
+        live = self.feed.follow(self._keys, run=run, key=ticket["key"], title=ticket["title"], agent=agent.name,
+                                level=task.level, role="reviewer" if task.review else "builder")
+        ended = "cut off",
         try:
-            result = agent.run(task, lost)
+            result = agent.run(replace(task, live=live), lost)
+            ended = {True: "approved", False: "changes"}.get(result.approved, result.outcome.value), result.text, result.cost_usd
         except Unavailable:
             self.store.run_ended(run, "not started", 0, self.clock())
             raise
-        except Exception as error:
-            self.store.run_ended(run, "stopped" if isinstance(error, Stopping) else "fault", None, self.clock())
+        except Stopping as stop:
+            ended = "cut off", "", stop.cost_usd
+            self.store.run_ended(run, "stopped", stop.cost_usd, self.clock())
             raise
-        self.store.run_ended(run, result.outcome.value, result.cost_usd, self.clock())
+        except Exception:
+            self.store.run_ended(run, "fault", None, self.clock())
+            raise
+        else:
+            self.store.run_ended(run, result.outcome.value, result.cost_usd, self.clock())
+        finally:
+            live.end(*ended)
         log.info("%s run %d: %s", ticket["key"], run, result.outcome.value)
         return result
 
@@ -451,13 +464,17 @@ class Engine:
         if self._shows_a_key(repo.patch(ticket["base_sha"], commit) + said):
             raise NeedsPerson("the change contains one of the squad's own keys, so it was not published")
 
-    def _shows_a_key(self, text: str) -> bool:
+    def _keys(self) -> list[str]:
+        """The squad's own keys, as they are in their files."""
         files = [self.config.jira.token_file, self.config.github.token_file, self.config.github.app_key_file,
                  *(settings.get("key_file") for settings in self.config.agents.values())]
-        # The longest line is enough to recognize a key that spans several lines.
         if self.config.reviewer:
             files += [self.config.reviewer.app_key_file, self.config.reviewer.token_file]
-        lines = [max(secret(file).splitlines() or [""], key=len) for file in files if file]
+        return [secret(file) for file in files if file]
+
+    def _shows_a_key(self, text: str) -> bool:
+        # The longest line is enough to recognize a key that spans several lines.
+        lines = [max(key.splitlines() or [""], key=len) for key in self._keys()]
         return any(line in text for line in lines if len(line) >= 8)
 
     # Step 2: the service runs the project's tests

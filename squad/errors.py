@@ -31,3 +31,8 @@ class LostClaim(Exception):
 
 class Stopping(Exception):
     """The service is shutting down. Hand the ticket back and leave."""
+
+    def __init__(self, output: str = "", cost_usd: float | None = None):
+        super().__init__("stopped")
+        self.output = output       # what a container printed until then
+        self.cost_usd = cost_usd   # the most that a cut-off agent can have cost. None if nobody knows

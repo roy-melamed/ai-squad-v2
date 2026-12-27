@@ -27,6 +27,7 @@ Start with `engine.py`. It holds the whole flow and every decision about failure
 | `squad/store.py` | The database: tickets, claims, runs and their cost |
 | `squad/agents/` | The contract for any coding agent, and the Claude connector |
 | `squad/sandbox.py` | The containers |
+| `squad/feed.py`, `squad/watch.py` | The live feed of what the agents do, and the view of it |
 | `squad/repo.py` | Git, kept away from the agent |
 | `squad/jira.py`, `squad/github.py` | The two services it talks to |
 | `squad/report.py` | The words people read, and the prompt |
@@ -42,9 +43,11 @@ Start with `engine.py`. It holds the whole flow and every decision about failure
 
 Give it a `status_ticket` in the settings, a Jira ticket that you watch. Alerts arrive there as new comments, so Jira mails you. One more comment there is renewed every hour. If it is more than two hours old, the squad has stopped or can't reach Jira.
 
-Stopping is safe at any moment, and the ticket continues later. A Claude run that is cut off counts with its full cost limit, because its real cost is unknown. So stop when the status comment says that nothing is in work, if you can.
+Stopping is safe at any moment, also in the middle of a ticket or an epic. After the start everything continues by itself. Only the agent or the tests that were at work begin their step again, so a moment with no agent at work is the cheapest one: `docker ps --filter name=-agent-` shows them. On a normal stop or reboot Claude says what it has spent so far, and that counts. After a crash or a power cut nobody knows, so that run counts with its full cost limit.
 
 `python3 -m squad status` lists the tickets. `python3 -m squad health` fails when the service has gone quiet, so run it from somewhere outside the service.
+
+`python3 -m squad watch --config /etc/squad/squad.toml` shows the agents at work, live: which ticket, builder or reviewer, the files they read and edit, and what they say. Run it as the service's user, in any terminal, as often as you like. You can only watch. Closing it changes nothing, and the squad doesn't notice whether anybody looks.
 
 The service's user needs access to Docker, which on most servers is as powerful as root. Give it an account of its own.
 
@@ -88,7 +91,7 @@ Without either, the ticket gets the standard model. The settings say which model
 
 ## Add another provider
 
-Write one class with a `run` method that returns a `Result`, and add it to `connect()` in `squad/agents/__init__.py`. `tests/fakes.py` has a 15-line example.
+Write one class with a `run` method that returns a `Result`, and add it to `connect()` in `squad/agents/__init__.py`. `tests/fakes.py` has a 15-line example. The live view then shows when its runs start and how they end. To show the steps in between too, pass its output to `task.live`, as `squad/agents/claude.py` does.
 
 ## The earlier version
 
