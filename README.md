@@ -4,7 +4,7 @@ Assign a Jira epic to the squad, and approve the finished result.
 
 ![You assign an epic or a ticket in Jira. For each ticket an agent builds the change, the squad runs the tests in a sealed container, and a second agent run reviews it. Mistakes go back to the builder. The squad merges into stage, tries the result in a real browser, and you approve it with the pictures.](docs/how-it-works.svg)
 
-A small service watches Jira. When someone on your list assigns work to the squad's account, a coding agent writes each change, the service runs the project's own tests, another run of an agent reviews the pull request, and the squad merges it into `stage`. Then it tries the finished work in a real browser. If something can be seen, you get the pictures, what you can do now and what is limited, and you decide. If not, it finishes by itself. Only a person merges to `main`.
+A small service watches Jira. When someone on your list assigns work to the squad's account, a coding agent writes each change, the service runs the project's own tests, another run of an agent reviews the pull request, and the squad merges it into `stage`. Then it tries the finished work, in a real browser or with real API calls. If that has something to show, you get the pictures or the calls with their answers, what you can do now and what is limited, and you decide. If not, it finishes by itself. Only a person merges to `main`.
 
 The tickets move on the board by themselves, and a comment on each says how it went and what it cost. Nothing is set up per ticket.
 
@@ -14,7 +14,7 @@ You choose how much the squad may do. Without the settings `agent_review` and `[
 
 ## Why it tries the work itself
 
-A new page once passed its tests and its review, and its ticket was closed. The demo that people open still ran the old version, and nobody had looked. Passing tests say that the code does what the tests ask. They don't say that a person gets what they asked for. So now nothing that can be seen counts as finished until a browser has used it and a person has seen the pictures.
+A new page once passed its tests and its review, and its ticket was closed. The demo that people open still ran the old version, and nobody had looked. Passing tests say that the code does what the tests ask. They don't say that a person gets what they asked for. So now nothing that can be seen, or that changes what an API call returns, counts as finished until the squad has used it and a person has seen the evidence.
 
 These projects are built with it: [Backstage](https://github.com/roy-melamed/backstage-festival-assistant/tree/stage#readme), a festival assistant, and [URL Shortener](https://github.com/roy-melamed/url-shortener-api/tree/stage#readme), which the [first squad](https://github.com/roy-melamed/ai-squad) began.
 
@@ -87,15 +87,17 @@ Only people on the `allowed` list count, by the ticket's history in Jira. A tick
 
 If you move a ticket by hand while the squad works on it, it stays where you put it until the next round or the merge. The squad looks for a status by its usual names, such as In Review where there is no Evidence Review. Boards with other names set them under `[projects.KEY.statuses]`. A missing status or a move that Jira refuses never stops the work.
 
-With `agent_review` on, you only approve epics. An agent reviews each pull request with a GitHub App of its own, and the squad merges it into `stage`. When all tickets of an epic are merged, the epic comes to you in Evidence Review, unless the project has a demo and nothing in it can be seen. Boards of team-managed Jira projects don't show epics as cards, so there open it by its link or from the list. Move it to Approved to finish it, or write a comment and assign it to the squad. A ticket without an epic goes straight to Done, unless the project has a demo and the change can be seen in it. The second app needs the rights to write pull requests and contents, because GitHub counts only reviews from accounts that can write. The squad uses it for reviews and nothing else. Its settings go under `[reviewer]`.
+With `agent_review` on, you only approve epics. An agent reviews each pull request with a GitHub App of its own, and the squad merges it into `stage`. When all tickets of an epic are merged, the epic comes to you in Evidence Review, unless the project has a demo and there is neither a picture nor an API call to show. Boards of team-managed Jira projects don't show epics as cards, so there open it by its link or from the list. Move it to Approved to finish it, or write a comment and assign it to the squad. A ticket without an epic goes straight to Done, unless the project has a demo and there is a picture or an API call to show. The second app needs the rights to write pull requests and contents, because GitHub counts only reviews from accounts that can write. The squad uses it for reviews and nothing else. Its settings go under `[reviewer]`.
 
 ### Finished work is tried first
 
-With a `[projects.KEY.demo]` section, nothing counts as finished before the squad has tried it. After the merge it starts the app in a closed container. An agent plans the steps from the ticket, a real browser takes them and makes pictures, and an agent looks at the pictures the way a person would.
+With a `[projects.KEY.demo]` section, nothing counts as finished before the squad has tried it. After the merge it starts the app in a closed container. An agent plans the steps from the ticket. The squad takes them, in a real browser that makes pictures or with real API calls, and records what happens. Then an agent looks at that the way a person would.
 
 - Work that can be seen comes to you in Evidence Review, an epic as well as a ticket without one. `visible` says which files that means. The comment shows the pictures, with a few sentences on what you can do now and what is limited. Tests and reviews are in the pull requests.
-- Work that can't be seen, an epic too, goes to Done once the demo has opened. There is nothing to look at, so nobody is asked.
-- If the app doesn't start, a step keeps failing or the pictures show something wrong, the ticket is stopped with the reason. Write a comment and assign it back for a repair, or assign it back without one to only try again.
+- Work that changes what an API call returns comes to you as well. The comment shows up to three real calls and their answers, cut short. The squad makes them on the merged work, so an agent can't make up an answer. `api` says which files can change an answer. Without it, that's every file. For those the agent decides whether there is a call to show.
+- Calls reach only what `start` starts. If the page and the API are separate programs, start both.
+- Work with neither a picture nor an API call to show, an epic too, goes to Done once the demo has opened. There is nothing to look at, so nobody is asked.
+- If the app doesn't start, a step keeps failing or the pictures or answers are wrong, the ticket is stopped with the reason. Write a comment and assign it back for a repair, or assign it back without one to only try again.
 - `update` is a command of your own that brings the demo people open up to date. It runs on the server itself with the merged commit in `SQUAD_COMMIT`, so don't let it run files from the project outside a container. Its last line goes into the report, and so does a failure.
 
 Without `agent_review`, `merge_on_approval` decides. It is off at first. When it is on, the squad merges only the commit it tested, only into the project's `base`, never into `main`, and only when GitHub calls the pull request clean. Otherwise the ticket comes back to you with the reason. Without it, or without a status called Approved, you approve by merging the pull request.

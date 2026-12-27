@@ -1,13 +1,14 @@
-"""Tries finished work in a real browser and takes pictures of it.
+"""Tries finished work in a real browser, takes pictures of it, and makes real API calls.
 
 This file runs inside the browser's container, which has no network and shares only the
 inside address of the container with the app. It gets the steps in SQUAD_TOUR and prints one
-line of JSON for each picture, and one at the end. Everything the app shows is only data.
+line of JSON for each picture and each call, and one at the end. Everything the app shows is only data.
 """
 
 import base64
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -60,6 +61,49 @@ def find(page, name):
     raise LookupError(f"nothing visible on the page is called {name!r}")
 
 
+def fill_in(text, answers):
+    """Put values from earlier answers in place of {{their.name}}, the latest answer first."""
+    def value(match):
+        for answer in reversed(answers):
+            try:
+                for part in match[1].split("."):
+                    answer = answer[int(part) if isinstance(answer, list) else part]
+                return answer if isinstance(answer, str) else json.dumps(answer)
+            except (KeyError, IndexError, TypeError, ValueError):
+                continue
+        raise LookupError(f"no earlier answer has {match[1]!r}")
+    return re.sub(r"\{\{([\w.-]+)\}\}", value, text)
+
+
+def call(page, site, one, answers):
+    """Make one API call. What is said about it is what was really sent and what really came back."""
+    method, _, address = fill_in(one.get("on", ""), answers).partition(" ")
+    url = site + address if address.startswith("/") else address
+    if not re.fullmatch(r"[A-Z]+", method) or not re.match(r"http://127\.0\.0\.1:\d+/", url):
+        raise LookupError("on must be a method and a path in the app, like GET /items")
+    body = fill_in(one.get("body", ""), answers)
+    headers = {name: fill_in(value, answers) for name, value in one.get("headers", {}).items()}
+    if body and "content-type" not in map(str.lower, headers):
+        headers["Content-Type"] = "application/json"
+    answer = page.request.fetch(url, method=method, headers=headers, data=body.encode() if body else None, max_redirects=0,
+                                timeout=PATIENCE * 1000)
+    kind, raw = answer.headers.get("content-type", ""), answer.body()
+    try:
+        words = raw.decode()
+    except UnicodeDecodeError:
+        words = f"({len(raw)} bytes of {kind or 'unknown data'})"
+    if answer.status != one.get("status"):
+        raise LookupError(f"{method} {address} answered {answer.status}, not {one.get('status')}: {words[:1000]}")
+    if plain(one.get("text", "")) not in plain(words):
+        raise LookupError(f"the answer to {method} {address} does not contain {one['text']!r}: {words[:1000]}")
+    try:
+        answers.append(json.loads(words))
+    except ValueError:
+        pass
+    return {"request": f"{method} {address}", "headers": sorted(headers), "body": body[:3000], "status": answer.status,
+            "location": answer.headers.get("location", ""), "answer": words[:3000], "length": len(words)}
+
+
 def step(page, site, do, on, text):
     if do == "open":
         page.goto(site + "/" + on.lstrip("/"), wait_until="load")
@@ -103,10 +147,15 @@ def main():
         context.grant_permissions(["clipboard-read", "clipboard-write"], origin=site)
         page, faults = context.new_page(), []
         page.on("pageerror", lambda fault: faults.append(str(fault)[:300]))
-        number, one = 0, {}
+        number, one, answers = 0, {}, []
         try:
             for number, one in enumerate(task["steps"], 1):
-                step(page, site, one["do"], one.get("on", ""), one.get("text", ""))
+                if one["do"] in ("call", "prepare"):
+                    made = call(page, site, one, answers)
+                    if one["do"] == "call":
+                        say(call=made)
+                else:
+                    step(page, site, one["do"], one.get("on", ""), one.get("text", ""))
         except (Error, LookupError) as error:
             try:
                 shows = page.evaluate(TEXT)[:3000]

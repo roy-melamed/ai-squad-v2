@@ -57,10 +57,11 @@ test = "python3 -m unittest"
 # agent_review = true          # an agent reviews and the squad merges into base; you approve epics
 # merge_on_approval = true     # Approved in Jira lets the squad merge into base, never into main
 
-# [projects.DEMO.demo]         # with agent_review: finished work is tried in a browser before it counts
+# [projects.DEMO.demo]         # with agent_review: finished work is tried before it counts
 # start = "python3 app.py"     # starts the app on 127.0.0.1, in the project's container and without a network
 # port = 8000
 # visible = ["static/*"]       # changes here can be seen, so they come to you with pictures
+# api = ["src/*"]              # changes here can change an API's answers, so they come to you with real calls. Without it: any file
 # beside = "postgres:16"       # a database or the like next to it, also at 127.0.0.1
 # beside_env = { POSTGRES_HOST_AUTH_METHOD = "trust" }
 # update = "/etc/squad/update-demo.sh"   # your own command, to bring the running demo up to date

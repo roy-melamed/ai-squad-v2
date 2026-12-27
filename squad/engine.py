@@ -600,15 +600,15 @@ class Engine:
     # Step 5, where the project has a demo: try the finished work the way a person would
 
     def _show(self, ticket, project: Project, lost) -> None:
-        """Start what is merged now, go through it in a browser, and keep the pictures for the person who approves it.
+        """Start what is merged now, try it, and keep the pictures and API calls for the person who approves it.
 
         Each part is written down, so that a restart or a pause doesn't pay for it again.
         """
         key, repo = ticket["key"], self._repo(project)
         seen = self.store.note(f"show:{key}")
         if not seen or seen["round"] != ticket["round"]:
-            seen = {"round": ticket["round"], "commit": repo.fetch(), "visible": self._visible(ticket, project, repo), "tries": 0,
-                    "others": ticket["reason"]}
+            seen = {"round": ticket["round"], "commit": repo.fetch(), "visible": self._touches(ticket, repo, project.demo.visible),
+                    "api": self._touches(ticket, repo, project.demo.api), "tries": 0, "others": ticket["reason"]}
             self.store.set_note(f"show:{key}", seen)
 
         def keep(**more):
@@ -620,28 +620,34 @@ class Engine:
             raise NeedsPerson(why)
 
         place = self.config.data / "pictures" / key
-        if "steps" not in seen and seen["visible"]:
+        if "steps" not in seen and (seen["visible"] or seen.get("api")):
             result = self._look(ticket, project, repo, seen["commit"], report.tour_prompt(self._wanted(ticket), project, seen.get("error")),
                                 lost, tour=True)
             if not result:
                 return
-            keep(steps=list(result.tour))
-        elif "steps" not in seen:
+            if result.tour or seen["visible"] or seen["tries"]:
+                keep(steps=list(result.tour))
+            else:
+                log.info("%s changes nothing that a caller of the API would notice, the agent says", key)
+                keep(api=False)
+        asks = seen["visible"] or seen.get("api", False)  # without anything to look at, a person has nothing to approve
+        if "steps" not in seen:
             keep(steps=[{"do": "open", "on": project.demo.path}, {"do": "picture", "text": "The demo still opens"}])
         if "pictures" not in seen:
             shown = self._try(ticket, project, repo, seen, lost)
-            error = shown.error or ("" if shown.pictures else "the steps take no picture")
-            if error and shown.started and seen["visible"] and seen["tries"] + 1 < TOURS:
+            error = shown.error or ("" if shown.pictures or shown.calls else "the steps take no picture and show no API call")
+            if error and shown.started and asks and seen["tries"] + 1 < TOURS:
                 del seen["steps"]  # the steps may be wrong, or the work. An agent looks at what happened
                 return keep(tries=seen["tries"] + 1, error=f"{error}\nThe page then showed:\n{shown.shows}")
             if error:
-                wrong(f"the finished work {'does not do what it should in a browser' if shown.started else 'does not start'}: {error}")
+                wrong(f"the finished work {'does not do what it should' if shown.started else 'does not start'}: {error}")
             shutil.rmtree(place, ignore_errors=True)
             place.mkdir(parents=True)
             for number, (_, picture, _) in enumerate(shown.pictures, 1):
                 (place / f"{number}.jpg").write_bytes(picture)
-            keep(pictures=[{"caption": caption, "shows": words} for caption, _, words in shown.pictures], faults=list(shown.faults))
-        if seen["visible"] and "good" not in seen:
+            keep(pictures=[{"caption": caption, "shows": words} for caption, _, words in shown.pictures],
+                 calls=list(shown.calls), faults=list(shown.faults))
+        if asks and "good" not in seen:
             result = self._look(ticket, project, repo, seen["commit"], report.look_prompt(self._wanted(ticket), seen), lost, place)
             if not result:
                 return
@@ -653,16 +659,15 @@ class Engine:
                                       lambda: self.jira.add_picture(key, name, (place / f"{number}.jpg").read_bytes()))
                 keep()
         if not seen.get("good", True):
-            wrong(f"it was tried in a browser and isn't right yet: {seen['text']}")
+            wrong(f"it was tried and isn't right yet: {seen['text']}")
         if project.demo.update and "demo" not in seen:
             keep(demo=self._update_demo(project, seen["commit"]))
         shutil.rmtree(place, ignore_errors=True)
-        asks = seen["visible"]  # without anything to look at, a person has nothing to approve
         self.store.save(ticket, state="review" if asks else "merged", reason=seen["others"] if asks else None, untold=1)
-        log.info("%s was tried in a browser%s", key, " and waits for a person" if asks else "")
+        log.info("%s was tried%s", key, " and waits for a person" if asks else "")
 
-    def _visible(self, ticket, project, repo) -> bool:
-        """Whether a person could see any of this work. If we can't tell, they could."""
+    def _touches(self, ticket, repo, patterns) -> bool:
+        """Whether any of this work changed a file like these. If we can't tell, it did."""
         for part in [*self.store.part_of(ticket["key"]), ticket]:
             if part["state"] not in ("merged", "show") or not part["commit_sha"]:
                 continue
@@ -670,7 +675,7 @@ class Engine:
                 changes = repo.changes(part["root_sha"] or part["base_sha"], part["commit_sha"])
             except Unavailable:
                 return True
-            if any(fnmatch.fnmatch(change.path, pattern) for change in changes for pattern in project.demo.visible):
+            if any(fnmatch.fnmatch(change.path, pattern) for change in changes for pattern in patterns):
                 return True
         return False
 

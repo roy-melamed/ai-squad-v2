@@ -78,6 +78,7 @@ class Demo:
     port: int
     path: str = "/"              # answers once the app is ready
     visible: tuple[str, ...] = ("*",)   # changes to these files can be seen, so a person approves them
+    api: tuple[str, ...] = ("*",)       # changes to these files can change what an API call returns, so they come with real calls
     beside: str = ""             # image of a database or the like, reached at 127.0.0.1 too
     beside_env: dict = field(default_factory=dict)
     wait: float = 90             # seconds until the app must answer

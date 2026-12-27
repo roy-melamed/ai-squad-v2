@@ -41,8 +41,10 @@ TOUR = {
     "properties": {
         "steps": {"type": "array", "items": {
             "type": "object",
-            "properties": {"do": {"enum": ["open", "fill", "click", "press", "see", "not see", "leads to", "picture"]},
-                           "on": {"type": "string"}, "text": {"type": "string"}},
+            "properties": {"do": {"enum": ["open", "fill", "click", "press", "see", "not see", "leads to", "picture", "call", "prepare"]},
+                           "on": {"type": "string"}, "text": {"type": "string"}, "body": {"type": "string"},
+                           "status": {"type": "integer"},
+                           "headers": {"type": "object", "additionalProperties": {"type": "string"}}},
             "required": ["do"]}},
     },
     "required": ["steps"],
@@ -178,7 +180,7 @@ def read(output: str) -> Result:
     if "verdict" in answer:
         return Result(Outcome.DONE, answer["reasons"], cost_usd=cost, approved=answer["verdict"] == "approve")
     if "steps" in answer:
-        return Result(Outcome.DONE, f"{len(answer['steps'])} steps to try in a browser", cost_usd=cost, tour=tuple(answer["steps"]))
+        return Result(Outcome.DONE, f"{len(answer['steps'])} steps to try the work", cost_usd=cost, tour=tuple(answer["steps"]))
     if answer["status"] == "question":
         return Result(Outcome.QUESTION, answer.get("question") or answer["summary"], cost_usd=cost)
     return Result(Outcome.DONE, answer["summary"], answer.get("how_to_try", ""),
