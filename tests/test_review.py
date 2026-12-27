@@ -294,8 +294,8 @@ class Epics(ReviewCase):
         self.assertEqual(self.jira.at("DEMO-10")[1], ROY)
         self.assertEqual([(p["head"], p["merged"]) for p in self.github.pulls], [("squad/DEMO-11", True), ("squad/DEMO-12", True)])
         self.assertEqual(self.stage("mul.py"), MORE["mul.py"].strip())
-        for words in ("ready for your approval", "move it to Approved.", "DEMO-11: Subtraction", "DEMO-12: Multiplication",
-                      "I read all of it.", "Run it and look.", "passed in"):
+        for words in ("Ready for your approval. ", "move it to Approved.", "The squad has no pictures of this.",
+                      "DEMO-11: Subtraction (", "DEMO-12: Multiplication ("):
             self.assertIn(words, self.report("DEMO-10"))
         self.go(engine, looks=3)
         self.assertEqual(self.jira.at("DEMO-10"), ("Evidence Review", ROY), "it waits as long as the person likes")
@@ -362,7 +362,6 @@ class Epics(ReviewCase):
         self.start(engine, "DEMO-11", looks=8)
         self.assertEqual(self.jira.at("DEMO-10"), ("Evidence Review", ROY))
         self.assertIn("DEMO-11: Subtraction", self.report("DEMO-10"))
-        self.assertIn("What changed: Did what the ticket asks.\nHow to try it: Run it", self.report("DEMO-10"))
 
     def test_a_comment_counts_even_if_a_merged_ticket_stands_elsewhere(self):
         engine = self.done(writes({"note.txt": "more"}))

@@ -657,7 +657,7 @@ class Engine:
         if project.demo.update and "demo" not in seen:
             keep(demo=self._update_demo(project, seen["commit"]))
         shutil.rmtree(place, ignore_errors=True)
-        asks = seen["visible"] or bool(self.store.note(f"epic:{key}"))
+        asks = seen["visible"]  # without anything to look at, a person has nothing to approve
         self.store.save(ticket, state="review" if asks else "merged", reason=seen["others"] if asks else None, untold=1)
         log.info("%s was tried in a browser%s", key, " and waits for a person" if asks else "")
 

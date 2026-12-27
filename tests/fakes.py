@@ -34,6 +34,7 @@ class Server:
 
     def __init__(self):
         self.requests, self.failures = [], []
+        self.no_media = False  # Jira refuses comments that show pictures
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -61,7 +62,7 @@ class Server:
 
             def _send(self, status, data, kind="application/json"):
                 self.send_response(status)
-                self.send_header("Content-Type", kind)
+                self.send_header("Content-Type" if status != 303 else "Location", kind)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -162,6 +163,8 @@ class FakeJira(Server):
             one = {"id": self._next(), "filename": name, "author": {"accountId": BOT}, "is": content.decode("latin-1")}
             self.issues[path.split("/")[1]]["attachment"].append(one)
             return 200, [one], ok
+        if path.startswith("attachment/content/"):
+            return 303, {}, f"https://media.example/file/{int(path.split('/')[-1]):08d}-0000-4000-8000-000000000000/binary?token=x"
         data = json.loads(body) if body else {}
         if self.read_only and request.command != "GET":  # a key without the scope, for any ticket, real or not
             return 401, {"code": 401, "message": "Unauthorized; scope does not match"}, ok
@@ -222,6 +225,8 @@ class FakeJira(Server):
             comment = self.comment(key, BOT, "")
             comment["body"] = data["body"]
             return 201, comment, ok
+        if self.no_media and "mediaSingle" in json.dumps(data):
+            return 400, {"errorMessages": ["INVALID_INPUT"]}, ok
         comment = next((c for c in issue["comments"] if c["id"] == rest[1]), None)
         if not comment:
             return 404, {}, ok

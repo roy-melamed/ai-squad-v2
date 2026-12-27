@@ -45,8 +45,10 @@ class OneTicket(ShowCase):
         self.assertEqual(self.path(), ["In Progress", "Code Review", "Evidence Review"])
         self.assertEqual(len(self.pictures()), 1)
         self.assertEqual(self.jira.issues["DEMO-1"]["attachment"][0]["is"], "\xff\xd8It adds")
-        for words in ("ready for your approval", "move it to Approved.", PLAIN, "Picture 1: It adds (", "/attachment/content/"):
+        for words in ("Ready for your approval. ", "move it to Approved.", PLAIN, "It adds", "in the pull request ("):
             self.assertIn(words, self.report())
+        for words in ("What changed", "How to try it", "Files"):
+            self.assertNotIn(words, self.report(), "nobody has to read more than what they decide about")
         self.assertIn("sub.py", self.sandbox.shows[0][1], "it tries what was merged")
         self.go(engine, looks=3)
         self.assertEqual(self.jira.at("DEMO-1"), ("Evidence Review", ROY))
@@ -54,6 +56,22 @@ class OneTicket(ShowCase):
         self.go(engine, looks=2)
         self.assertEqual((self.row(engine)["state"], self.jira.at("DEMO-1")[0]), ("merged", "Done"))
         self.assertIn("Approved. This ticket is finished.", self.report())
+
+    def media(self):
+        body = next(c["body"] for c in reversed(self.jira.issues["DEMO-1"]["comments"]) if c["author"]["accountId"] == BOT)
+        return [node["content"][0]["attrs"] for node in body["content"] if node["type"] == "mediaSingle"]
+
+    def test_the_comment_shows_the_pictures_themselves(self):
+        self.start(self.squad([writes(GOOD)]))
+        [picture] = self.media()
+        self.assertEqual((picture["type"], picture["id"][-28:]), ("file", "-0000-4000-8000-000000000000"))
+
+    def test_a_jira_that_shows_no_pictures_in_comments_gets_links(self):
+        self.jira.no_media = True
+        engine = self.squad([writes(GOOD)])
+        self.start(engine)
+        self.assertEqual((self.row(engine)["state"], self.media()), ("review", []))
+        self.assertIn("Picture: It adds (", self.report())
 
     def test_nobody_but_the_person_approves_it(self):
         engine = self.squad([writes(GOOD)])
@@ -118,7 +136,7 @@ class OneTicket(ShowCase):
                             [tours(), says(False, "It is a dropdown."), says(True), tours(), says(True, PLAIN)])
         self.start(engine)
         self.assertEqual((self.row(engine)["state"], self.jira.at("DEMO-1")[1]), ("blocked", ROY))
-        for words in ("isn't right yet: It is a dropdown.", "Picture 1: It adds"):
+        for words in ("isn't right yet: It is a dropdown.", "It adds"):
             self.assertIn(words, self.report())
         self.jira.comment("DEMO-1", ROY, "Repair that")
         self.start(engine, looks=5)
@@ -208,17 +226,18 @@ class Epics(ShowCase):
         self.assertIn("mul.py", self.sandbox.shows[0][1])
         for words in ("Everything a calculator needs.", "We need sub.", "We need mul."):
             self.assertIn(words, engine.agents["critic"].tasks[2].prompt)
-        for words in (PLAIN, "Picture 1: It adds", "DEMO-11: Subtraction"):
+        for words in (PLAIN, "It adds", "DEMO-11: Subtraction"):
             self.assertIn(words, self.report("DEMO-10"))
         self.jira.move("DEMO-10", "Approved", ROY)
         self.go(engine, looks=2)
         self.assertIn("This epic is finished", self.report("DEMO-10"))
 
-    def test_an_epic_that_cannot_be_seen_still_waits_for_its_person(self):
+    def test_an_epic_that_cannot_be_seen_asks_nobody(self):
         self.demo(visible=("ui/*",))
         engine = self.squad([writes(GOOD), writes(MORE)], [says(True)])
         self.start(engine, "DEMO-10", looks=10)
-        self.assertEqual(self.jira.at("DEMO-10"), ("Evidence Review", ROY))
+        self.assertEqual((self.row(engine, "DEMO-10")["state"], self.jira.at("DEMO-10")[0]), ("merged", "Done"))
+        self.assertEqual(self.jira.at("DEMO-10")[1], BOT)
         self.assertIn("Nothing that can be seen has changed", self.report("DEMO-10"))
 
 
