@@ -54,6 +54,7 @@ class Shown:
     started: bool
     error: str = ""                 # the step that failed, and why
     pictures: tuple = ()            # (caption, the picture, the words on the page)
+    calls: tuple = ()               # API calls, as they were sent and answered
     shows: str = ""                 # the words on the page at the failed step
     faults: tuple[str, ...] = ()    # errors in the page's own scripts
 
@@ -242,7 +243,8 @@ class Docker:
         if not end["started"]:
             return Shown(False, f"{end['error']}. {self._last_words(app)}")
         return Shown(True, end["error"], tuple((one["caption"], base64.b64decode(one["picture"]), one["shows"])
-                                               for one in said if "picture" in one), end.get("shows", ""), tuple(end["faults"]))
+                                               for one in said if "picture" in one),
+                     tuple(one["call"] for one in said if "call" in one), end.get("shows", ""), tuple(end["faults"]))
 
 
 def _tar(folder: Path):

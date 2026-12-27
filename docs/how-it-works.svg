@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="470" viewBox="0 0 1000 470" role="img" aria-labelledby="title desc">
   <title id="title">How AI Squad V2 works</title>
-  <desc id="desc">You assign an epic in Jira. For each ticket an agent builds the change, the project's own tests run sealed container, and another agent run reviews it. Failed tests or objections go back to the builder. The squad merges approved work into stage, tries the finished work in a real browser, and you approve it with the pictures in front of you.</desc>
+  <desc id="desc">You assign an epic in Jira. For each ticket an agent builds the change, the project's own tests run sealed container, and another agent run reviews it. Failed tests or objections go back to the builder. The squad merges approved work into stage, tries the finished work in a real browser or with real API calls, and you approve it with the evidence in front of you.</desc>
   <style>
     text { font-family: "Helvetica Neue",Arial,"Liberation Sans",sans-serif; fill: #f3f7ff }
     .cap { font-size: 17px; font-weight: 700; letter-spacing: 2px; fill: #a6bce7 }
@@ -55,7 +55,7 @@
   <rect x="680" y="300" width="290" height="136" rx="12" fill="#4a3a1c" stroke="#ffd48a" stroke-width="2"/>
   <text x="696" y="329" class="who" style="fill:#ffd48a">YOU</text>
   <text x="696" y="364" class="step">Approve</text>
-  <text x="696" y="392" class="note">the result, with the pictures</text>
+  <text x="696" y="392" class="note">the result, with evidence</text>
   <text x="696" y="416" class="note">and its limits in front of you</text>
   <path class="line" marker-end="url(#a)" d="M920 210V278H175V294"/>
   <path class="line" marker-end="url(#a)" d="M325 368H349"/>

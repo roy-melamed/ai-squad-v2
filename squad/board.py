@@ -17,7 +17,7 @@ ticket's pull request and the squad merges it. An epic comes back when all of
 it is merged, with the evidence, and moving it to approved finishes it.
 
 In a project with a demo, a ticket of its own comes back that way too. Both come only
-if a person can see what changed, with pictures of it. The rest finishes by itself.
+if there is something to show for it: pictures, or API calls with their real answers. The rest finishes by itself.
 """
 
 import logging

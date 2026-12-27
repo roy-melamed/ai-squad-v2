@@ -11,8 +11,8 @@ from squad.agents import Outcome
 from squad.agents.claude import Claude, read
 from squad.config import Demo, Project, load
 from squad.errors import Unavailable
-from squad.sandbox import Docker
-from tests.fakes import BOT, ROY, ends, says, shows, tours, writes
+from squad.sandbox import Docker, Shown
+from tests.fakes import BOT, ROY, ends, nothing_to_show, says, shows, tours, writes
 from tests.test_board import MORE
 from tests.test_containers import remove_images
 from tests.test_engine import GOOD, Case
@@ -27,7 +27,7 @@ class ShowCase(ReviewCase):
         self.demo()
 
     def demo(self, **how):
-        self.project(agent_review=True, demo=Demo(**{"start": "run it", "port": 80, "visible": ("sub.py",)} | how))
+        self.project(agent_review=True, demo=Demo(**{"start": "run it", "port": 80, "visible": ("sub.py",), "api": ()} | how))
 
     def squad(self, builds, looks=(tours(), says(True, PLAIN))):
         return super().squad(builds, [says(True), *looks])
@@ -123,7 +123,7 @@ class OneTicket(ShowCase):
         engine = self.squad([writes(GOOD)], [tours()])
         self.start(engine)
         self.assertEqual((self.row(engine)["state"], len(self.sandbox.shows)), ("blocked", 3))
-        self.assertIn("does not do what it should in a browser: step 2: no", self.report())
+        self.assertIn("does not do what it should: step 2: no", self.report())
 
     def test_no_picture_is_no_evidence(self):
         engine = self.squad([writes(GOOD)], [tours({"do": "open", "on": "/"})])
@@ -211,6 +211,26 @@ class OneTicket(ShowCase):
         self.assertIn("The demo you can open: NOT updated: compose.yaml changed", self.report())
 
 
+    def test_a_call_with_another_answer_than_planned_never_reaches_the_person_as_finished(self):
+        self.demo(visible=("ui/*",), api=("sub.py",))
+        self.sandbox.shown = [shows("step 1: GET /sub answered 500, not 200")] * 3
+        engine = self.squad([writes(GOOD)], [tours()] + [nothing_to_show] * 2)
+        self.start(engine)
+        self.assertEqual((self.row(engine)["state"], len(self.sandbox.shows)), ("blocked", 3), "giving up is no way round it")
+        self.assertIn("answered 500, not 200", self.report())
+
+    def test_long_answers_and_many_calls_stay_short(self):
+        self.demo(visible=("ui/*",), api=("sub.py",))
+        call = {"request": "GET /all", "headers": ["Authorization", "Content-Type"], "body": "", "status": 302,
+                "location": "https://example.com/x", "answer": "y" * 3000, "length": 9000}
+        self.sandbox.shown = [Shown(True, calls=(call,) * 5)]
+        self.start(self.squad([writes(GOOD)]))
+        self.assertEqual((self.report().count("GET /all"), self.report().count("y" * 500 + " ... (cut)")), (3, 3))
+        for words in ("(with Authorization)", "Answer: 302, leads to https://example.com/x", "aren't shown: 2"):
+            self.assertIn(words, self.report())
+        self.assertLess(len(self.report()), 3000)
+
+
 class Epics(ShowCase):
     def setUp(self):
         super().setUp()
@@ -238,7 +258,33 @@ class Epics(ShowCase):
         self.start(engine, "DEMO-10", looks=10)
         self.assertEqual((self.row(engine, "DEMO-10")["state"], self.jira.at("DEMO-10")[0]), ("merged", "Done"))
         self.assertEqual(self.jira.at("DEMO-10")[1], BOT)
-        self.assertIn("Nothing that can be seen has changed", self.report("DEMO-10"))
+        self.assertIn("nothing that a picture or an API call could show", self.report("DEMO-10"))
+
+    def test_an_epic_that_changes_only_an_api_waits_with_the_call_and_its_real_answer(self):
+        self.demo(visible=("ui/*",), api=("*.py",))
+        plan = tours({"do": "call", "on": "POST /sub", "body": '{"a": 5, "b": 2}', "status": 200, "text": "the agent says 99"})
+        engine = self.squad([writes(GOOD), writes(MORE)], [says(True), plan, says(True, PLAIN)])
+        self.start(engine, "DEMO-10", looks=10)
+        self.assertEqual((self.row(engine, "DEMO-10")["state"], self.jira.at("DEMO-10")), ("review", ("Evidence Review", ROY)))
+        self.assertEqual(self.pictures("DEMO-10"), [])
+        self.assertIn("mul.py", self.sandbox.shows[0][1], "it calls what was merged")
+        for words in ("Ready for your approval. ", PLAIN, 'POST /sub\n{"a": 5, "b": 2}\n\nAnswer: 200\n{"result": 3}'):
+            self.assertIn(words, self.report("DEMO-10"))
+        self.assertNotIn("99", self.report("DEMO-10"), "only what really came back is shown")
+        self.assertIn('\\"result\\": 3', engine.agents["critic"].tasks[-1].prompt)
+        self.go(engine, looks=3)
+        self.assertEqual(self.jira.at("DEMO-10"), ("Evidence Review", ROY))
+        self.jira.move("DEMO-10", "Approved", ROY)
+        self.go(engine, looks=2)
+        self.assertEqual((self.row(engine, "DEMO-10")["state"], self.jira.at("DEMO-10")[0]), ("merged", "Done"))
+
+    def test_an_epic_without_a_picture_or_a_call_to_show_asks_nobody(self):
+        self.demo(visible=("ui/*",), api=("*.py",))
+        engine = self.squad([writes(GOOD), writes(MORE)], [says(True), nothing_to_show])
+        self.start(engine, "DEMO-10", looks=10)
+        self.assertEqual((self.row(engine, "DEMO-10")["state"], self.jira.at("DEMO-10")), ("merged", ("Done", BOT)))
+        self.assertEqual(len(engine.agents["critic"].tasks), 3)
+        self.assertIn("nothing that a picture or an API call could show", self.report("DEMO-10"))
 
 
 class Words(unittest.TestCase):
@@ -260,6 +306,7 @@ class Settings(Case):
         path.write_text(text.format("true"))
         demo = load(path).projects["P"].demo
         self.assertEqual((demo.port, demo.visible, demo.beside_env, demo.path), (80, ("ui/*",), {"A": "b"}, "/"))
+        self.assertEqual(demo.api, ("*",), "a project that says nothing about its API is asked about every change")
         path.write_text(text.format("false"))
         with self.assertRaisesRegex(ValueError, "needs agent_review"):
             load(path)
@@ -270,7 +317,13 @@ import http.server, urllib.request
 HTML = b'''<!doctype html><title>t</title><label for=q>Long address</label><input id=q placeholder="Paste it">
 <button onclick="r.textContent='Short: '+q.value; a.href='/go'; a.textContent='open it'">Shorten</button><p id=r></p><a id=a></a>'''
 class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        sent = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        self.send_response(201); self.send_header("Content-Type", self.headers["Content-Type"]); self.end_headers()
+        self.wfile.write(b'{"items": [{"id": 7}], "sent": %s}' % sent.encode())
     def do_GET(self):
+        if self.path == "/items/7":
+            self.send_response(200); self.end_headers(); self.wfile.write(self.headers.get("X-Key", "-").encode()); return
         if self.path == "/go":
             self.send_response(302); self.send_header("Location", "https://example.com/x"); self.end_headers(); return
         self.send_response(200); self.send_header("Content-Security-Policy", "default-src 'self' 'unsafe-inline'"); self.end_headers(); self.wfile.write(HTML)
@@ -310,6 +363,20 @@ class Browser(Case):
         [(caption, picture, words)] = shown.pictures
         self.assertEqual((caption, picture[:2]), ("Shortened", b"\xff\xd8"))
         self.assertIn("Short: abc", words)
+
+    def test_api_calls_are_recorded_as_they_were_sent_and_answered(self):
+        make = {"do": "prepare", "on": "POST /items", "body": '{"a": 1}', "status": 201}
+        shown = self.show([make, {"do": "call", "on": "GET /items/{{items.0.id}}", "headers": {"X-Key": "k{{sent.a}}"}, "status": 200, "text": "k1"},
+                           {"do": "call", "on": "GET /go", "status": 302}])
+        self.assertEqual((shown.error, shown.pictures, len(shown.calls)), ("", (), 2))
+        self.assertEqual(shown.calls[0], {"request": "GET /items/7", "headers": ["X-Key"], "body": "", "status": 200, "location": "",
+                                          "answer": "k1", "length": 2})
+        self.assertEqual(shown.calls[1]["location"], "https://example.com/x")
+        for wrong, why in (({"status": 200}, "answered 201, not 200"), ({"text": "gone"}, "does not contain 'gone'"),
+                           ({"on": "GET https://example.com/"}, "a path in the app"), ({"on": "GET /{{nope}}"}, "no earlier answer")):
+            shown = self.show([make | {"do": "call"} | wrong])
+            self.assertIn(why, shown.error)
+            self.assertEqual(shown.calls, ())
 
     def test_a_fault_is_named(self):
         shown = self.show([STEPS[0], {"do": "leads to", "on": "css=a", "text": "https://example.com/y"}])

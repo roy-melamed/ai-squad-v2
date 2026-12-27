@@ -362,6 +362,12 @@ def tours(*steps, cost=0.05):
     return move
 
 
+def nothing_to_show(task, cancel):
+    """An agent that finds neither a page nor an API call to try."""
+    assert task.tour
+    return Result(Outcome.DONE, "steps", cost_usd=0.05, tour=())
+
+
 def ends(outcome, text="", cost=0.0, **more):
     return lambda task, cancel: Result(outcome, text or outcome.value, cost_usd=cost, **more)
 
@@ -381,7 +387,9 @@ class LocalSandbox:
     def show(self, image, project, files, name, steps, browser, seconds, cancel=None):
         self.shows.append((steps, sorted(file.name for file in files.iterdir())))
         return self.shown.pop(0) if self.shown else Shown(True, pictures=tuple(
-            (step["text"], b"\xff\xd8" + step["text"].encode(), "words on the page") for step in steps if step["do"] == "picture"))
+            (step["text"], b"\xff\xd8" + step["text"].encode(), "words on the page") for step in steps if step["do"] == "picture"),
+            calls=tuple({"request": step["on"], "headers": [], "body": step.get("body", ""), "status": 200, "location": "",
+                         "answer": '{"result": 3}', "length": 13} for step in steps if step["do"] == "call"))
 
     def test(self, image, project, files, name, seconds, cancel=None):
         if cancel and cancel.is_set():
