@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from squad.agents import Outcome, Result
 from squad.errors import Stopping, Unavailable
-from squad.sandbox import Exit
+from squad.sandbox import Exit, Shown
 
 ROY, STRANGER, BOT = "acc-roy", "acc-stranger", "acc-bot"
 GIT = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
@@ -89,7 +89,7 @@ class FakeJira(Server):
         super().__init__()
         self.issues, self.search_lag, self._id, self.dead_key = {}, [], 100, False
         self.read_only, self.rights = False, {"BROWSE_PROJECTS", "EDIT_ISSUES", "ADD_COMMENTS", "EDIT_OWN_COMMENTS",
-                                              "TRANSITION_ISSUES", "ASSIGN_ISSUES", "ASSIGNABLE_USER"}
+                                              "TRANSITION_ISSUES", "ASSIGN_ISSUES", "ASSIGNABLE_USER", "CREATE_ATTACHMENTS"}
         self.over = {"Done", "Deployed to Production"}  # what Jira itself counts as finished
         self.board = ["To Do", "In Progress", "Code Review", "In Review", "Evidence Review", "Approved", "Done"]
 
@@ -104,7 +104,7 @@ class FakeJira(Server):
     def add(self, key, title, text, by=ROY, person=None, parent=None, epic=False):
         body = {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}]}
         self.issues[key] = {"summary": title, "description": body, "labels": [], "creator": {"accountId": by},
-                            "comments": [], "changelog": [], "created": self._now(), "updated": self._now(),
+                            "comments": [], "changelog": [], "attachment": [], "created": self._now(), "updated": self._now(),
                             "status": self.status(self.board[0]), "assignee": person and {"accountId": person},
                             "issuetype": {"hierarchyLevel": int(epic)}, "parent": {"key": parent} if parent else None}
 
@@ -154,8 +154,15 @@ class FakeJira(Server):
         parts = urlsplit(request.path)
         query = {k: v[0] for k, v in parse_qs(parts.query).items()}
         path = unquote(parts.path).removeprefix("/rest/api/3/")
-        data = json.loads(body) if body else {}
         ok = "application/json"
+        if path.endswith("/attachments"):
+            assert request.headers["X-Atlassian-Token"] == "no-check"
+            name = re.search(rb'filename="([^"]+)"', body)[1].decode()
+            content = body.split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n--", 1)[0]
+            one = {"id": self._next(), "filename": name, "author": {"accountId": BOT}, "is": content.decode("latin-1")}
+            self.issues[path.split("/")[1]]["attachment"].append(one)
+            return 200, [one], ok
+        data = json.loads(body) if body else {}
         if self.read_only and request.command != "GET":  # a key without the scope, for any ticket, real or not
             return 401, {"code": 401, "message": "Unauthorized; scope does not match"}, ok
         if path == "mypermissions":
@@ -342,6 +349,14 @@ def says(good, text="I read all of it.", cost=0.1):
     return move
 
 
+def tours(*steps, cost=0.05):
+    """An agent's plan for the browser."""
+    def move(task, cancel):
+        assert task.tour and not task.review
+        return Result(Outcome.DONE, "steps", cost_usd=cost, tour=steps or ({"do": "open", "on": "/"}, {"do": "picture", "text": "It adds"}))
+    return move
+
+
 def ends(outcome, text="", cost=0.0, **more):
     return lambda task, cancel: Result(outcome, text or outcome.value, cost_usd=cost, **more)
 
@@ -351,11 +366,17 @@ class LocalSandbox:
 
     def __init__(self):
         self.tests_run, self.down = 0, False
+        self.shows, self.shown = [], []  # what the browser was asked, and what it answers. A picture for each step called that, otherwise
 
     def prepare(self, project, base_sha, files, cancel=None):
         if self.down:
             raise Unavailable("the container could not start: no daemon")
         return "local"
+
+    def show(self, image, project, files, name, steps, browser, seconds, cancel=None):
+        self.shows.append((steps, sorted(file.name for file in files.iterdir())))
+        return self.shown.pop(0) if self.shown else Shown(True, pictures=tuple(
+            (step["text"], b"\xff\xd8" + step["text"].encode(), "words on the page") for step in steps if step["do"] == "picture"))
 
     def test(self, image, project, files, name, seconds, cancel=None):
         if cancel and cancel.is_set():
@@ -368,6 +389,10 @@ class LocalSandbox:
         except subprocess.TimeoutExpired:
             return Exit(-9, "", seconds, True)
         return Exit(done.returncode, done.stdout + done.stderr, time.monotonic() - started)
+
+
+def shows(error="", started=True):
+    return Shown(started, error, shows="Oops")
 
 
 class Clock:

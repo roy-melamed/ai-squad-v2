@@ -30,7 +30,8 @@ With `agent_review` on, an agent decides about each ticket and a person only abo
 
 1. **Check.** Another run of an agent, with read-only tools, gets the ticket and the change. A bot of its own approves the pull request or asks for changes. Changes go back to the builder, twice at most, and then a person is asked.
 2. **Merge.** The publishing bot merges exactly the approved commit once GitHub allows it. If newer work reached `stage` first, the squad takes that in, and tests and reviews the result again.
-3. **Evidence.** When all tickets of an epic are merged, the epic moves to Evidence Review with what changed, how to try it, the tests and the review of each. A person moves it to Approved.
+3. **Show.** In a project with a demo, the merged work is started and tried in a real browser. An agent writes the steps, and the service takes them and the pictures. The agent has no hand in what the browser reports. Another run then compares the pictures with what was asked for.
+4. **Evidence.** When all tickets of an epic are merged, the epic moves to Evidence Review with what changed, how to try it, the tests and the review of each. A person moves it to Approved.
 
 ## Decisions worth explaining
 

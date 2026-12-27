@@ -15,6 +15,9 @@ the other on one branch, and only the epic comes back for review.
 With agent_review on, a person is asked only about epics. An agent reviews each
 ticket's pull request and the squad merges it. An epic comes back when all of
 it is merged, with the evidence, and moving it to approved finishes it.
+
+In a project with a demo, a ticket of its own comes back that way too, if a person
+can see what it changed. Either has pictures from a real browser with it.
 """
 
 import logging
@@ -62,11 +65,25 @@ class Board:
         if above and state != "blocked" and not (state == "merged" and project.agent_review):  # its turn comes with the epic
             return self._seen(hit)
         epic = self.store.ticket(row["epic"]) if row and row["epic"] and project.agent_review else None
+        if epic and epic["state"] == "show":
+            return  # it is being tried just now. Its turn comes right after
         if epic and epic["state"] == "review" and not epic["pr_number"]:  # so the epic isn't ready for its person after all
             if not self.store.change(epic["key"], "review", self.clock(), state="epic", handed=None, untold=1):
                 return
             above = epic
+        if state == "blocked" and self._try_again(found, row):
+            return
         self._start(found, row, project, above["key"] if above else None)
+
+    def _try_again(self, found: Ticket, row) -> bool:
+        """Merged work that failed in the browser came back without a word about it: only try it again."""
+        shown = self.store.note(f"show:{found.key}")
+        if not shown or shown["round"] != row["round"] or found.said > int(row["comment_id"] or 0) or found.edited > row["mark"]:
+            return False
+        if self.store.change(found.key, "blocked", self.clock(), state="show", reason=None, handed=None, stands=None,
+                             mark=found.last, untold=1):
+            self.store.set_note(f"show:{found.key}", None)
+        return True
 
     def would_start(self, hit: Hit) -> bool:
         """Whether this ticket starts work as soon as the squad runs. Changes nothing."""
@@ -208,9 +225,9 @@ class Board:
                                        person=epic["person"], mark=found.last, epic=key)
                 log.info("%s picked up for %s", found.key, key)
         elif project.agent_review and over and not ready and not busy:
-            self.store.change(key, "epic", self.clock(), state="review", summary=None, untold=1,
+            self.store.change(key, "epic", self.clock(), state="show" if project.demo else "review", summary=None, untold=1,
                               reason=", ".join(others) or None)
-            log.info("%s is all merged and waits for a person", key)
+            log.info("%s is all merged%s", key, "" if project.demo else " and waits for a person")
             return
         elif ready and not busy:
             ready.sort(key=lambda row: row["created"])
@@ -248,7 +265,7 @@ class Board:
         there = [place.status, *place.moves]
         role = "working" if state in ACTIVE or state == "epic" else \
             {"review": "ready" if part else "review", "merged": "done", "closed": "todo"}.get(state)
-        if state in ("check", "merging"):
+        if state in ("check", "merging", "show"):
             role = "ready"
         if state == "review" and ticket["approved"]:
             role = None  # it stays where the person put it, until it is merged

@@ -27,6 +27,7 @@ Start with `engine.py`. It holds the whole flow and every decision about failure
 | `squad/store.py` | The database: tickets, claims, runs and their cost |
 | `squad/agents/` | The contract for any coding agent, and the Claude connector |
 | `squad/sandbox.py` | The containers |
+| `squad/tour.py` | The browser that tries finished work and takes the pictures |
 | `squad/feed.py`, `squad/watch.py` | The live feed of what the agents do, and the view of it |
 | `squad/repo.py` | Git, kept away from the agent |
 | `squad/jira.py`, `squad/github.py` | The two services it talks to |
@@ -37,6 +38,7 @@ Start with `engine.py`. It holds the whole flow and every decision about failure
 1. Copy `squad.example.toml` to `/etc/squad/squad.toml` and fill it in.
 2. Put each key in the file it names, readable only by the service's user.
 3. Build the agent's image: `docker build -t squad-claude -f ops/claude.Dockerfile ops`
+   For projects with a page to look at, build the browser too: `docker build -t squad-browser -f ops/browser.Dockerfile ops`
 4. Try every connection: `python3 -m squad check --config /etc/squad/squad.toml`. It changes nothing. `UNSURE` marks what it couldn't prove or a status your board doesn't have, and the agent's key is only looked at, not tried. The last line names the tickets that would start
 5. Do one round and stop: `python3 -m squad once --config /etc/squad/squad.toml`
 6. Keep it running: `ops/install-service.sh squad /etc/squad/squad.toml`, run by the squad's own user, writes a systemd service and leaves it switched off. `sudo systemctl enable --now squad` starts it, now and after every reboot. This needs systemd 254 or newer, as in Ubuntu 24.04.
@@ -74,7 +76,16 @@ If you move a ticket by hand while the squad works on it, it stays where you put
 
 With `agent_review` on, you only approve epics. An agent reviews each pull request with a GitHub App of its own, and the squad merges it into `stage`. When all tickets of an epic are merged, the epic comes to you in Evidence Review with the evidence. Move it to Approved to finish it, or write a comment and assign it to the squad. A ticket without an epic goes straight to Done. The second app needs the rights to write pull requests and contents, because GitHub counts only reviews from accounts that can write. The squad uses it for reviews and nothing else. Its settings go under `[reviewer]`.
 
-Without it, `merge_on_approval` decides. It is off at first. When it is on, the squad merges only the commit it tested, only into the project's `base`, never into `main`, and only when GitHub calls the pull request clean. Otherwise the ticket comes back to you with the reason. Without it, or without a status called Approved, you approve by merging the pull request.
+### Finished work is tried first
+
+With a `[projects.KEY.demo]` section, nothing counts as finished before the squad has tried it. After the merge it starts the app in a closed container. An agent plans the steps from the ticket, a real browser takes them and makes pictures, and an agent looks at the pictures the way a person would.
+
+- Work that can be seen comes to you in Evidence Review, even a ticket without an epic. `visible` says which files that means. The report says what you can do now, what is limited, and links the pictures, which are also attached to the ticket.
+- Work that can't be seen goes to Done once the demo has opened.
+- If the app doesn't start, a step keeps failing or the pictures show something wrong, the ticket is stopped with the reason. Write a comment and assign it back for a repair, or assign it back without one to only try again.
+- `update` is a command of your own that brings the demo people open up to date. It runs on the server itself with the merged commit in `SQUAD_COMMIT`, so don't let it run files from the project outside a container. Its last line goes into the report, and so does a failure.
+
+Without `agent_review`, `merge_on_approval` decides. It is off at first. When it is on, the squad merges only the commit it tested, only into the project's `base`, never into `main`, and only when GitHub calls the pull request clean. Otherwise the ticket comes back to you with the reason. Without it, or without a status called Approved, you approve by merging the pull request.
 
 A new round has a comment of its own, so a question stays on the ticket. The cost and time limits for one ticket count all its rounds.
 

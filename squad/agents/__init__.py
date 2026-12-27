@@ -36,6 +36,7 @@ class Task:
     seconds: float
     level: str = "standard"   # how hard the work is: one of LEVELS. The connector picks the model
     review: bool = False     # only look, and return DONE with approved set and the reasons as text
+    tour: bool = False       # only look, and return DONE with the steps for a browser in tour
     # For whoever watches, and optional. live(steps) returns a function that takes the agent's output as bytes, in
     # pieces of any size, and never waits. steps(line) turns one line into pairs like ("reads", "app.py") or ("says", ...).
     live: Callable = lambda steps: None
@@ -50,6 +51,7 @@ class Result:
     cost_usd: float | None = None                 # None when the provider didn't say
     retry_at: float | None = None
     approved: bool | None = None                  # only for a review
+    tour: tuple[dict, ...] = ()                   # only for a tour: steps with do, on and text
 
 
 class Agent(Protocol):

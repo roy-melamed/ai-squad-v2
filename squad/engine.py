@@ -10,6 +10,11 @@ With agent_review on, an agent decides about each ticket, and a person about epi
               build <-- changes   |                           (a person approves)
                test <-- update <--- newer work came first
 
+With a demo in the project's settings, nothing counts as finished before it was tried:
+
+    ... -> merging -> show -> review, with pictures, for an epic and for all that can be seen
+                           -> merged, for the rest, once the demo still opens
+
 Every step reads its input from the database and writes its result there, so
 the process can die at any line and another one carries on. Any step can also
 end in "blocked", which means the ticket needs a person.
@@ -19,8 +24,10 @@ import contextlib
 import fnmatch
 import json
 import logging
+import os
 import shutil
 import sqlite3
+import subprocess
 import threading
 import time
 import traceback
@@ -44,6 +51,9 @@ REVIEWABLE = 300_000         # characters of change one review can take in
 MERGE_WAIT = 3600            # how long GitHub may take to allow an approved merge
 TELL_AFTER = 5               # failed looks in a row before someone is alerted
 SIGN_OF_LIFE = 3600          # how often the status ticket is renewed
+TOURS = 3                    # times an agent may write the steps for the browser
+TOUR_USD = 0.5               # the most one look at the finished work may cost
+TOUR_MINUTES = 8
 GIVE_UP_TELLING = 50         # about a day of trying to update a ticket that is finished anyway
 
 
@@ -56,7 +66,7 @@ class Engine:
         self.feed = Feed(config.data)
         self.board = Board(config, store, jira, github, clock, self.alert)
         self.steps = {"build": self._build, "test": self._test, "publish": self._publish, "check": self._check,
-                      "update": self._update}
+                      "update": self._update, "show": self._show}
         one = config.reviewer  # a bot of its own, used for reviews and nothing else
         self.reviewer = one and GitHub(replace(config.github, app_id=one.app_id, app_key_file=one.app_key_file,
                                                token_file=one.token_file))
@@ -124,14 +134,17 @@ class Engine:
 
     def _ending(self, ticket, project, end: str) -> dict:
         if project.agent_review and end == "merged" and self.store.note(f"epic:{ticket['key']}"):
-            return {"state": "review", "approved": None, "pr_number": None}  # an epic is a person's to approve
+            # An epic is a person's to approve.
+            return {"state": "show" if project.demo else "review", "approved": None, "pr_number": None}
+        if project.demo and end == "merged" and not ticket["epic"]:
+            return {"state": "show", "approved": None, "reason": None, "pr_number": None}
         if project.agent_review and end == "closed" and ticket["epic"]:  # or the epic would start it again at once
             return {"state": "blocked", "approved": None, "reason": "its pull request was closed without merging"}
         return {"state": end}
 
     @staticmethod
     def _is_evidence(ticket) -> bool:
-        """An epic whose work is all merged, and that waits for a person to approve it."""
+        """Merged work that waits for a person to approve it: an epic, or a ticket whose result can be seen."""
         return ticket["state"] == "review" and not ticket["pr_number"] and not ticket["epic"]
 
     def _merge(self, ticket, project, pull) -> bool:
@@ -295,7 +308,7 @@ class Engine:
 
     def _run_agent(self, ticket, project, repo, agent, folder, usd, seconds, lost) -> None:
         base = ticket["base_sha"]
-        task = Task(f"{ticket['key']}", report.prompt(ticket, project, ticket["feedback"], self._asked(ticket)),
+        task = Task(f"{ticket['key']}", report.prompt(ticket, project, ticket["feedback"], self._asked(ticket), self._found(ticket)),
                     folder, usd, seconds, self._level(ticket))
         result = self._call(ticket, agent, task, lost)
         if result.outcome is not Outcome.DONE:
@@ -428,8 +441,8 @@ class Engine:
             if kind is Outcome.SIGN_IN:
                 self.alert(f"sign-in:{name}", f"{name} can't sign in or has no credit left: {result.text[:200]}")
             return  # the ticket stays in "build", so the next pass picks another agent or waits
-        if kind is Outcome.REFUSED and ticket["state"] == "check":
-            raise NeedsPerson(f"{name} declined to review this change: {result.text}")
+        if kind is Outcome.REFUSED and ticket["state"] in ("check", "show"):
+            raise NeedsPerson(f"{name} declined to {'review this change' if ticket['state'] == 'check' else 'try the finished work'}: {result.text}")
         if kind is Outcome.REFUSED:
             refused = json.loads(ticket["refused"]) | {name: result.text[:300]}
             self.store.save(ticket, refused=json.dumps(refused))
@@ -584,6 +597,128 @@ class Engine:
             return
         self.store.save(ticket, state="test", commit_sha=merged, base_sha=merged, root_sha=root, approved=None, fixes=0)
 
+    # Step 5, where the project has a demo: try the finished work the way a person would
+
+    def _show(self, ticket, project: Project, lost) -> None:
+        """Start what is merged now, go through it in a browser, and keep the pictures for the person who approves it.
+
+        Each part is written down, so that a restart or a pause doesn't pay for it again.
+        """
+        key, repo = ticket["key"], self._repo(project)
+        seen = self.store.note(f"show:{key}")
+        if not seen or seen["round"] != ticket["round"]:
+            seen = {"round": ticket["round"], "commit": repo.fetch(), "visible": self._visible(ticket, project, repo), "tries": 0,
+                    "others": ticket["reason"]}
+            self.store.set_note(f"show:{key}", seen)
+
+        def keep(**more):
+            seen.update(more)
+            self.store.set_note(f"show:{key}", seen)
+
+        def wrong(why: str):
+            keep(why=why)
+            raise NeedsPerson(why)
+
+        place = self.config.data / "pictures" / key
+        if "steps" not in seen and seen["visible"]:
+            result = self._look(ticket, project, repo, seen["commit"], report.tour_prompt(self._wanted(ticket), project, seen.get("error")),
+                                lost, tour=True)
+            if not result:
+                return
+            keep(steps=list(result.tour))
+        elif "steps" not in seen:
+            keep(steps=[{"do": "open", "on": project.demo.path}, {"do": "picture", "text": "The demo still opens"}])
+        if "pictures" not in seen:
+            shown = self._try(ticket, project, repo, seen, lost)
+            error = shown.error or ("" if shown.pictures else "the steps take no picture")
+            if error and shown.started and seen["visible"] and seen["tries"] + 1 < TOURS:
+                del seen["steps"]  # the steps may be wrong, or the work. An agent looks at what happened
+                return keep(tries=seen["tries"] + 1, error=f"{error}\nThe page then showed:\n{shown.shows}")
+            if error:
+                wrong(f"the finished work {'does not do what it should in a browser' if shown.started else 'does not start'}: {error}")
+            shutil.rmtree(place, ignore_errors=True)
+            place.mkdir(parents=True)
+            for number, (_, picture, _) in enumerate(shown.pictures, 1):
+                (place / f"{number}.jpg").write_bytes(picture)
+            keep(pictures=[{"caption": caption, "shows": words} for caption, _, words in shown.pictures], faults=list(shown.faults))
+        if seen["visible"] and "good" not in seen:
+            result = self._look(ticket, project, repo, seen["commit"], report.look_prompt(self._wanted(ticket), seen), lost, place)
+            if not result:
+                return
+            keep(good=result.approved is True, text=result.text)
+        for number, picture in enumerate(seen["pictures"], 1):
+            if "link" not in picture:
+                name = f"{key}-{ticket['round']}-{seen['commit'][:7]}-{number}.jpg"
+                picture |= self._once(ticket, f"picture {name}", lambda: self.jira.find_picture(key, name),
+                                      lambda: self.jira.add_picture(key, name, (place / f"{number}.jpg").read_bytes()))
+                keep()
+        if not seen.get("good", True):
+            wrong(f"it was tried in a browser and isn't right yet: {seen['text']}")
+        if project.demo.update and "demo" not in seen:
+            keep(demo=self._update_demo(project, seen["commit"]))
+        shutil.rmtree(place, ignore_errors=True)
+        asks = seen["visible"] or bool(self.store.note(f"epic:{key}"))
+        self.store.save(ticket, state="review" if asks else "merged", reason=seen["others"] if asks else None, untold=1)
+        log.info("%s was tried in a browser%s", key, " and waits for a person" if asks else "")
+
+    def _visible(self, ticket, project, repo) -> bool:
+        """Whether a person could see any of this work. If we can't tell, they could."""
+        for part in [*self.store.part_of(ticket["key"]), ticket]:
+            if part["state"] not in ("merged", "show") or not part["commit_sha"]:
+                continue
+            try:
+                changes = repo.changes(part["root_sha"] or part["base_sha"], part["commit_sha"])
+            except Unavailable:
+                return True
+            if any(fnmatch.fnmatch(change.path, pattern) for change in changes for pattern in project.demo.visible):
+                return True
+        return False
+
+    def _wanted(self, ticket) -> list[dict]:
+        """What was asked for: the ticket itself, and for an epic its tickets too."""
+        parts = [part for part in self.store.part_of(ticket["key"]) if part["state"] == "merged"]
+        return [{"key": one["key"], "title": one["title"], "text": one["body"]} for one in (ticket, *parts)]
+
+    def _look(self, ticket, project, repo, commit, prompt: str, lost, pictures: Path | None = None, tour: bool = False):
+        """Ask an agent about the finished work: for the steps of a tour, or for its opinion on the pictures."""
+        agent = self._choose_agent(ticket)
+        usd, seconds = self._allowance(ticket)
+        with self._files(repo, ticket, commit) as folder:
+            if pictures:
+                shutil.copytree(pictures, folder / report.PICTURES, dirs_exist_ok=True)
+            result = self._call(ticket, agent, Task(ticket["key"], prompt, folder, min(usd, TOUR_USD), seconds,
+                                                    self.config.reviewer.level, review=not tour, tour=tour), lost)
+        if result.outcome is not Outcome.DONE:
+            return self._no_change(ticket, agent, result)
+        self._agent_ok(agent)
+        if self._shows_a_key(result.text + json.dumps(result.tour)):
+            raise NeedsPerson("the report on the finished work contains one of the squad's own keys")
+        return result
+
+    def _try(self, ticket, project, repo, seen, lost):
+        with self._files(repo, ticket, seen["commit"]) as folder:
+            image = self.sandbox.prepare(project, seen["commit"], folder, lost)
+        with self._files(repo, ticket, seen["commit"]) as folder:
+            return self.sandbox.show(image, project, folder, ticket["key"], seen["steps"], self.config.browser_image,
+                                     TOUR_MINUTES * 60, lost)
+
+    @staticmethod
+    def _update_demo(project, commit: str) -> str:
+        """Bring the demo that people open up to date. The command is the owner's own, from the settings."""
+        try:
+            done = subprocess.run(["sh", "-c", project.demo.update], env={**os.environ, "SQUAD_COMMIT": commit}, timeout=900,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        except subprocess.TimeoutExpired:
+            return "NOT updated: it took more than 15 minutes"
+        last = (done.stdout.strip().splitlines() or ["no reason given"])[-1][:300]
+        log.info("the demo of %s: %s", project.key, last)
+        return last if not done.returncode else f"NOT updated: {last}"
+
+    def _found(self, ticket) -> str:
+        """What was wrong with the finished work of the round before, for whoever repairs it."""
+        seen = self.store.note(f"show:{ticket['key']}")
+        return seen.get("why", "") if seen and seen["round"] == ticket["round"] - 1 else ""
+
     def _once(self, ticket, name: str, find, do):
         """Write down what we are about to do, look whether it already happened, then do it.
 
@@ -620,9 +755,15 @@ class Engine:
         after = ("The squad merges it as soon as GitHub allows." if merges else "Merge the pull request to finish.") \
             if ticket["approved"] else self.board.evidence_step(approve) if evidence else self.board.next_step(project, approve) if project else ""
         lines = report.jira_comment(ticket, self.store.spent(ticket, parts=True), self.jira.name, after,
-                                    [part for part in self.store.part_of(key) if part["state"] == "merged"] if evidence else ())
+                                    [part for part in self.store.part_of(key) if part["state"] == "merged"] if evidence else (),
+                                    self._shown(ticket))
         title = self.jira.title(key, ticket["round"])
         return self.store.save(ticket, comment_id=self.jira.put_comment(key, title, lines, ticket["comment_id"]))
+
+    def _shown(self, ticket) -> dict | None:
+        """What came of trying this round's work in a browser, if it got that far."""
+        seen = self.store.note(f"show:{ticket['key']}")
+        return seen if seen and seen["round"] == ticket["round"] else None
 
     def sign_of_life(self, running: bool = True) -> None:
         """Renew one comment on the status ticket every hour. When it gets old, the squad has stopped."""
