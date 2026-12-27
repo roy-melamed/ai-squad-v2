@@ -66,6 +66,7 @@ def only_one(engine: Engine):
             sys.exit(f"another squad is already working with {engine.config.data}")
         with contextlib.suppress(Unavailable):
             engine.sandbox.clear()
+        engine.store.look_again()
         engine.feed.write(kind="squad", text="started")
         try:
             yield
@@ -76,7 +77,8 @@ def only_one(engine: Engine):
 def status(engine: Engine) -> None:
     for t in engine.store.tickets():
         spent = engine.store.spent(t)
-        waits = f"  waits until {when(t['wait_until'])}" if t["wait_until"] > time.time() else ""
+        waits = f"  waits until {when(t['wait_until'])}" if t["wait_until"] > time.time() else \
+            "  waits for room in the limit for 24 hours" if t["needs_usd"] else ""
         print(f"{t['key']:<10} {t['state']:<8} ${spent['usd']:.2f}  {t['pr_url'] or t['reason'] or ''}{waits}")
 
 

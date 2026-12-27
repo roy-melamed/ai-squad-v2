@@ -172,7 +172,7 @@ class Engine:
         if free < self.config.limits.min_free_gb:  # a full disk would break the database and everything else here
             self.alert("disk", f"only {free:.1f} GB of disk space is left, so no work starts until there is more")
             return False
-        ticket = self.store.claim(self.clock(), self.config.claim_seconds)
+        ticket = self.store.claim(self.clock(), self.config.claim_seconds, self.config.limits.usd_per_day)
         if not ticket:
             return False
         with self._holding(ticket) as lost:
@@ -204,7 +204,7 @@ class Engine:
             self._wait_after_miss(ticket, error)
         except Paused as pause:
             log.info("%s waits: %s", key, pause)
-            self._wait(ticket, pause.until, str(pause))
+            self._wait(ticket, pause.until, str(pause), needs_usd=pause.needs_usd)
         except NeedsPerson as reason:
             log.info("%s blocked: %s", key, reason)
             self.store.save(ticket, state="blocked", reason=str(reason), untold=1, claim_until=0, wait_until=0)
@@ -235,14 +235,17 @@ class Engine:
             self.store.save(ticket, untold=0)
         self._wait(ticket, self.clock() + min(60 * 2 ** (misses - 1), 1800), str(error), misses=misses)
 
-    def _wait(self, ticket, until: float, reason: str, **also) -> None:
+    def _wait(self, ticket, until: float, reason: str, needs_usd: float | None = None, **also) -> None:
         # Only a ticket still being worked on gets a "waiting" note. One in review keeps its report.
-        tell = until - self.clock() >= QUIET_WAIT and ticket["state"] in ACTIVE
-        if tell:
-            ticket = self.store.save(ticket, reason=reason, wait_until=until, **also)
-            with contextlib.suppress(Unavailable, Rejected):
-                self._write_comment(ticket)
-        self.store.save(ticket, wait_until=until, claim_until=0, **also)
+        if ticket["state"] in ACTIVE and (needs_usd or until - self.clock() >= QUIET_WAIT):
+            told, also["reason"] = ticket["reason"], reason  # saved after the note, so what is saved was also told
+            if not needs_usd or told != reason:  # without a time in it, the same note needs no second writing
+                try:
+                    self._write_comment(dict(ticket) | {"reason": reason, "wait_until": until, "needs_usd": needs_usd})
+                except (Unavailable, Rejected):
+                    if needs_usd:  # it may wait for hours, so try again to say so
+                        until, needs_usd, also["reason"] = self.clock() + QUIET_WAIT, None, told
+        self.store.save(ticket, wait_until=until, claim_until=0, needs_usd=needs_usd, **also)
 
     @contextlib.contextmanager
     def _holding(self, ticket):
@@ -331,9 +334,9 @@ class Engine:
         usd = task.usd
         run = self.store.run_started(ticket, agent.name, usd, self.config.limits.usd_per_day, self.clock())
         if run is None:
-            why = f"the squad reached its limit of ${self.config.limits.usd_per_day:.2f} in 24 hours"
+            why = f"the squad reached its limit of ${self.config.limits.usd_per_day:.2f} for 24 hours"
             self.alert("day", why)
-            raise Paused(self.clock() + 3600, why)
+            raise Paused(self.clock(), why, needs_usd=usd)  # nobody knows when, so claim() looks for the room
         log.info("%s run %d with %s (%s), at most $%.2f", ticket["key"], run, agent.name, task.level, usd)
         live = self.feed.follow(self._keys, run=run, key=ticket["key"], title=ticket["title"], agent=agent.name,
                                 level=task.level, role="reviewer" if task.review else "builder")
@@ -688,8 +691,8 @@ class Engine:
 
 
 class Paused(Exception):
-    """Nothing is wrong with the ticket. It continues by itself at a known time."""
+    """Nothing is wrong with the ticket. It continues by itself at a known time, or once the squad may spend needs_usd."""
 
-    def __init__(self, until: float, why: str):
+    def __init__(self, until: float, why: str, needs_usd: float | None = None):
         super().__init__(why)
-        self.until = until
+        self.until, self.needs_usd = until, needs_usd
