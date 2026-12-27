@@ -72,6 +72,19 @@ class Limits:
 
 
 @dataclass(frozen=True)
+class Demo:
+    """How to start the finished app, so that it can be tried in a browser before a person is asked."""
+    start: str                   # starts the app in the project's own container, on 127.0.0.1
+    port: int
+    path: str = "/"              # answers once the app is ready
+    visible: tuple[str, ...] = ("*",)   # changes to these files can be seen, so a person approves them
+    beside: str = ""             # image of a database or the like, reached at 127.0.0.1 too
+    beside_env: dict = field(default_factory=dict)
+    wait: float = 90             # seconds until the app must answer
+    update: str = ""             # run on the server afterwards, to bring the running demo up to date
+
+
+@dataclass(frozen=True)
 class Project:
     key: str                     # the Jira project key
     repo: str                    # owner/name
@@ -83,6 +96,8 @@ class Project:
     statuses: dict = field(default_factory=dict)   # the project's own names, like {done = "Shipped"}
     merge_on_approval: bool = False                # an approval in Jira lets the squad merge into base
     agent_review: bool = False                     # an agent reviews, the squad merges, a person approves epics
+
+    demo: Demo | None = None                       # with agent_review: finished work is tried before it counts
 
     def names(self, role: str) -> tuple[str, ...]:
         own = self.statuses.get(role)
@@ -107,6 +122,7 @@ class Config:
     builders: tuple[str, ...]    # order in which agents are tried
     limits: Limits = field(default_factory=Limits)
     reviewer: Reviewer | None = None
+    browser_image: str = "squad-browser"           # built from ops/browser.Dockerfile
     poll_seconds: int = 60
     workers: int = 1
     claim_seconds: int = 120
@@ -128,8 +144,10 @@ def load(path: str | Path) -> Config:
     raw = tomllib.loads(Path(path).read_text())
     if missing := {"data", "jira", "github"} - set(raw):
         raise ValueError(f"missing from the settings: {', '.join(sorted(missing))}")
-    projects = {key: _build(Project, value, f"projects.{key}", key=key)
-                for key, value in raw.pop("projects", {}).items()}
+    projects = {}
+    for key, value in raw.pop("projects", {}).items():
+        demo = {"demo": _build(Demo, value.pop("demo"), f"projects.{key}.demo")} if "demo" in value else {}
+        projects[key] = _build(Project, value, f"projects.{key}", key=key, **demo)
     agents = raw.pop("agents", {})
     builders = tuple(agents.pop("builders", ()))
     config = _build(
@@ -147,6 +165,8 @@ def load(path: str | Path) -> Config:
     for project in projects.values():
         if unknown := set(project.statuses) - set(STATUSES):
             raise ValueError(f"[projects.{project.key}.statuses] knows only {', '.join(STATUSES)}, not {', '.join(sorted(unknown))}")
+        if project.demo and not project.agent_review:
+            raise ValueError(f"[projects.{project.key}.demo] needs agent_review, because an agent tries the finished work")
         if project.agent_review and not config.reviewer:
             raise ValueError(f"[projects.{project.key}] agent_review needs a [reviewer]")
         if (project.merge_on_approval or project.agent_review) and project.base in ("main", "master"):

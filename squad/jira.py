@@ -60,11 +60,12 @@ class Jira:
         self._me, self.name = None, "the squad"
         self.ready = f"{settings.label}-ready"
 
-    def _call(self, method: str, path: str, body=None):
+    def _call(self, method: str, path: str, body=None, file=None):
         pair = f"{self.s.email}:{secret(self.s.token_file)}".encode()
         try:
             return http.call(method, self.s.url.rstrip("/") + "/rest/api/3/" + path,
-                             {"Authorization": "Basic " + base64.b64encode(pair).decode()}, body)
+                             {"Authorization": "Basic " + base64.b64encode(pair).decode()}
+                             | ({"X-Atlassian-Token": "no-check"} if file else {}), body, file=file)
         except Unavailable as error:
             if method != "GET" and error.status in (401, 403):
                 raise Unavailable(f"{error}. The Jira key probably can't write: a key with scopes needs write:jira-work, "
@@ -81,7 +82,7 @@ class Jira:
     def me(self) -> str:
         return self._me or self.sign_in()
 
-    def can_write(self, project: str) -> str:
+    def can_write(self, project: str, pictures: bool = False) -> str:
         """Prove that we may edit, comment, move and assign in a project, without changing anything.
 
         Raises if we may not, and returns what stays uncertain. Jira doesn't show a key's scopes, so
@@ -89,7 +90,8 @@ class Jira:
         turned away with a 401 before Jira looks for the ticket. Otherwise the ticket isn't found.
         """
         wanted, doubts = ("BROWSE_PROJECTS", "EDIT_ISSUES", "ADD_COMMENTS", "EDIT_OWN_COMMENTS",
-                          "TRANSITION_ISSUES", "ASSIGN_ISSUES", "ASSIGNABLE_USER"), []
+                          "TRANSITION_ISSUES", "ASSIGN_ISSUES", "ASSIGNABLE_USER",
+                          *(["CREATE_ATTACHMENTS"] if pictures else [])), []
         try:
             answer = self._call("GET", "mypermissions?" + urlencode({"projectKey": project, "permissions": ",".join(wanted)}))
             missing = [name for name in wanted if not answer["permissions"].get(name, {}).get("havePermission")]
@@ -251,6 +253,19 @@ class Jira:
         if state:
             change.append({"add": f"{self.s.label}-{state}"})
         self._call("PUT", f"issue/{quote(key)}", {"update": {"labels": change}})
+
+    def find_picture(self, key: str, name: str) -> dict | None:
+        """The picture with this name, if it is on the ticket already."""
+        for one in self._call("GET", f"issue/{quote(key)}?fields=attachment")["fields"].get("attachment") or ():
+            if one["filename"] == name and _who(one.get("author")) == self.me:
+                return self._picture(one)
+        return None
+
+    def add_picture(self, key: str, name: str, content: bytes) -> dict:
+        return self._picture(self._call("POST", f"issue/{quote(key)}/attachments", file=(name, content))[0])
+
+    def _picture(self, one: dict) -> dict:
+        return {"link": f"{(self.s.site or self.s.url).rstrip('/')}/rest/api/3/attachment/content/{one['id']}"}
 
     def _marker(self, key: str) -> str:
         return f"AI squad report for {key}"

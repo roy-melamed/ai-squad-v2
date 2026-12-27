@@ -97,7 +97,8 @@ def check(engine: Engine) -> int:
     if ticket := config.jira.status_ticket:
         looks[f"status ticket {ticket}"] = lambda: engine.jira.find_comment(ticket, "")
         places += {ticket.rsplit("-", 1)[0]} - set(places)
-    doubts = {f"Jira writing {project}": lambda p=project: engine.jira.can_write(p) for project in places}
+    doubts = {f"Jira writing {project}": lambda p=project: engine.jira.can_write(
+        p, bool(p in config.projects and config.projects[p].demo)) for project in places}
     for name in engine.agents:
         agent = engine.agents[name]
         if image := getattr(agent, "image", None):
@@ -108,6 +109,8 @@ def check(engine: Engine) -> int:
         looks[f"GitHub {project.repo}"] = lambda p=project: engine._repo(p).fetch()
         if project.agent_review:
             looks[f"reviewing bot {project.repo}"] = lambda p=project: engine.reviewer.key(p.repo)
+        if project.demo:
+            looks[f"image {config.browser_image}"] = lambda: docker("image", "inspect", config.browser_image, must=True)
         doubts[f"board {project.key}"] = lambda p=project: board(engine, p)
     for name, look in (looks | doubts).items():
         try:

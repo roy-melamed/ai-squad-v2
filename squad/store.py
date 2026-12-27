@@ -50,7 +50,7 @@ ADDED = {
 }
 
 # States with a next step. The rest wait: "merging" for GitHub, "epic" for its tickets, the others for a person.
-ACTIVE = ("build", "test", "publish", "check", "update")
+ACTIVE = ("build", "test", "publish", "check", "update", "show")
 
 
 class Store:

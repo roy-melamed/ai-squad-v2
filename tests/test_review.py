@@ -553,4 +553,4 @@ agent_review = true
         self.assertEqual(load(file).reviewer.app_id, 6)
 
 
-del BoardCase, ReviewCase
+del BoardCase

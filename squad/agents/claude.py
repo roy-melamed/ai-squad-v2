@@ -36,6 +36,18 @@ VERDICT = {
     "required": ["verdict", "reasons"],
 }
 
+TOUR = {
+    "type": "object",
+    "properties": {
+        "steps": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"do": {"enum": ["open", "fill", "click", "press", "see", "not see", "leads to", "picture"]},
+                           "on": {"type": "string"}, "text": {"type": "string"}},
+            "required": ["do"]}},
+    },
+    "required": ["steps"],
+}
+
 
 # The words for a step, and the part of it that says which file or what for.
 SHOWN = {"Read": ("reads", "file_path"), "Edit": ("edits", "file_path"), "Write": ("writes", "file_path"),
@@ -67,26 +79,26 @@ class Claude:
             raise Unavailable(f"{self.key_file} holds the other kind of key than pay_with says")
         return "" if key.startswith(right) else f"{self.key_file} doesn't start with {right}, as such keys do today"
 
-    def command(self, usd: float, level: str = "standard", review: bool = False) -> list[str]:
+    def command(self, usd: float, level: str = "standard", review: bool = False, tour: bool = False) -> list[str]:
         choice = self.levels[level]
         effort = ["--effort", choice["effort"]] if choice.get("effort") else []
         return ["claude", "-p", "--output-format", "stream-json", "--verbose",
-                "--restricted", "--strict-mcp-config", "--tools", "Read,Glob,Grep" if review else "Read,Edit,Write,Glob,Grep",
+                "--restricted", "--strict-mcp-config", "--tools", "Read,Glob,Grep" if review or tour else "Read,Edit,Write,Glob,Grep",
                 "--permission-mode", "acceptEdits", "--permission-prompts", "none",
                 "--no-session-persistence", "--model", choice["model"], *effort,
-                "--max-budget-usd", f"{usd:.2f}", "--json-schema", json.dumps(VERDICT if review else ANSWER)]
+                "--max-budget-usd", f"{usd:.2f}", "--json-schema", json.dumps(VERDICT if review else TOUR if tour else ANSWER)]
 
     def run(self, task: Task, cancel: threading.Event) -> Result:
         prompt = task.folder.parent / "prompt.txt"  # beside the project, not in it
         prompt.write_text(task.prompt)
         options = ["-i", "--rm", "--cap-drop", "ALL", "--read-only", "--tmpfs", "/tmp:exec",
-                   "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{task.folder}:/work{':ro' if task.review else ''}", "-w", "/work",
+                   "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{task.folder}:/work{':ro' if task.review or task.tour else ''}", "-w", "/work",
                    "-e", self.variable, "-e", "HOME=/tmp", "-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
                    *self.options, self.image]
         with prompt.open("rb") as stdin:
             try:
                 done = self.docker.run(self.docker.name("agent", task.name), options,
-                                       self.command(task.usd, task.level, task.review), task.seconds, stdin, {self.variable: secret(self.key_file)}, cancel,
+                                       self.command(task.usd, task.level, task.review, task.tour), task.seconds, stdin, {self.variable: secret(self.key_file)}, cancel,
                                        task.live(steps), ask="INT")
             except Stopping as stop:
                 raise Stopping(cost_usd=cut_off(stop.output, task.usd)) from None
@@ -165,6 +177,8 @@ def read(output: str) -> Result:
         return Result(Outcome.BROKEN, f"Claude gave no structured answer: {text[-300:]}", cost_usd=cost)
     if "verdict" in answer:
         return Result(Outcome.DONE, answer["reasons"], cost_usd=cost, approved=answer["verdict"] == "approve")
+    if "steps" in answer:
+        return Result(Outcome.DONE, f"{len(answer['steps'])} steps to try in a browser", cost_usd=cost, tour=tuple(answer["steps"]))
     if answer["status"] == "question":
         return Result(Outcome.QUESTION, answer.get("question") or answer["summary"], cost_usd=cost)
     return Result(Outcome.DONE, answer["summary"], answer.get("how_to_try", ""),
