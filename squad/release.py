@@ -132,12 +132,16 @@ class Releases:
         if pull["state"] == "open" and pull["merging"] == "behind":  # somebody changed main meanwhile
             self.github.close_pull(project.repo, now["number"])
             self.store.set_note(name, None)
-        elif pull["state"] == "open" and pull["merging"] in ("clean", "has_hooks"):
+        elif pull["state"] == "open" and pull["merging"] in ("clean", "has_hooks", "blocked"):
+            # GitHub says "blocked" even to those who may merge where others can't. So ask, and it decides.
             try:
                 self.github.merge(project.repo, now["number"], now["head"])
             except Rejected as error:
-                if error.status not in (405, 409) or self.clock() - now["since"] > WAIT:
+                if error.status not in (405, 409):
                     raise
+                if self.clock() - now["since"] > WAIT:
+                    raise NeedsPerson(f"GitHub doesn't let it in, see pull request {now['number']}. "
+                                      "A check failed or didn't finish, or the squad may not merge there") from None
                 return
             self._arrived(project, repo, now)
         elif pull["state"] == "open":
