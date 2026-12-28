@@ -59,6 +59,16 @@ class Check(Case):
         self.assertLine("UNSURE", "board DEMO", out)
         self.assertIn("no status for approved (until then, you approve by merging the pull request)", out)
 
+    def test_a_status_in_the_wrong_category(self):
+        self.jira.categories = {"Evidence Review": "new", "Done": "indeterminate"}
+        code, out = self.check()
+        self.assertEqual(code, 0)
+        self.assertLine("UNSURE", "board DEMO", out)
+        self.assertIn("Evidence Review is in Jira's category To Do and belongs in In Progress", out)
+        self.assertIn("Done is in Jira's category In Progress and belongs in Done", out)
+        self.jira.categories = {"Approved": "done"}
+        self.assertLine("ok", "board DEMO", self.check()[1])
+
     def test_it_names_what_would_start(self):
         self.jira.assign("DEMO-1", BOT)
         self.jira.add("DEMO-2", "Second", "text")

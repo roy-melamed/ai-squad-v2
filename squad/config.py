@@ -24,6 +24,11 @@ STATUSES = {
     "dropped": ("Removed from MVP", "Won't Do", "Cancelled", "Canceled"),  # nobody works on it any more
 }
 
+# Jira sorts each status into To Do, In Progress or Done, and its reports count by that. Approved may be either of the last two.
+CATEGORIES = {"new": "To Do", "indeterminate": "In Progress", "done": "Done"}
+BELONGS = {"todo": "new", "working": "indeterminate", "ready": "indeterminate", "review": "indeterminate", "done": "done",
+           "dropped": "done"}
+
 
 @dataclass(frozen=True)
 class Jira:

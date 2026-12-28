@@ -39,6 +39,10 @@ With `agent_review` on, an agent decides about each ticket and a person only abo
 
 **No evidence, no question.** Asking a person to approve something they can't look at only teaches them to click. So a person is asked when there are pictures, or API calls with their answers, and the comment starts with them. Which files can matter is a setting. Whether a change to them has a call to show is an agent's judgement, and it is told to try when in doubt. How the work was tested and reviewed is one click away in the pull request.
 
+**Two branches, no `dev`.** Tickets are tested and reviewed before they reach `stage`, and one squad works on one ticket at a time. A `dev` branch below it would hold the same commits. [From an idea to a project](new-project.md) says when that changes, and what it can't do.
+
+**The questions are the approval.** A person answers an interview before the work, and approves the result after it. The specification in between is for the agents. A person who has to read it only repeats the answers they gave.
+
 **Nothing that has something to show counts before it was tried.** Tests and a review can both pass while the page is not what somebody asked for, or while the running demo is still the old one. So the squad uses the merged work first. The service, and not an agent, takes the steps and the pictures and makes the calls, so an agent can't claim a result that didn't happen. The comment shows a call as it was sent and answered, without any words of the agent's in it. If the squad can't tell which files changed, it treats the work as something to show.
 
 **Python, standard library only.** Ubuntu 24.04 already has Python 3.12, the earlier version was in Python too, and there is nothing to install or keep patched. Only Python 3.10 needs one small package, to read the settings file.

@@ -11,7 +11,7 @@ import time
 
 from . import http
 from .agents import connect
-from .config import load
+from .config import BELONGS, CATEGORIES, load
 from .engine import Engine
 from .errors import Rejected, Unavailable
 from .github import GitHub
@@ -129,12 +129,17 @@ def check(engine: Engine) -> int:
 
 
 def board(engine: Engine, project) -> str:
-    """What is missing for tickets to move by themselves in this project. Nothing, if all is well."""
+    """What is missing or in the wrong category for tickets to move by themselves here. Nothing, if all is well."""
     there = engine.jira.statuses(project.key)
     missing = [role for role in ("todo", "working", "review", "done") if not project.pick(role, there)]
     if not project.pick("approved", there):
         missing.append("approved (until then, you approve by merging the pull request)")
-    return f"it has {', '.join(there)}, but no status for {', '.join(missing)}" if missing else ""
+    doubts = [f"it has {', '.join(there)}, but no status for {', '.join(missing)}"] if missing else []
+    for role, category in BELONGS.items():
+        name = project.pick(role, there)
+        if name and there[name] != category:
+            doubts.append(f"{name} is in Jira's category {CATEGORIES.get(there[name], there[name])} and belongs in {CATEGORIES[category]}")
+    return "; ".join(doubts)
 
 
 def main() -> int:

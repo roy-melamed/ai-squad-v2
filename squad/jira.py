@@ -116,10 +116,10 @@ class Jira:
                     raise
         return "; ".join(doubts)
 
-    def statuses(self, project: str) -> list[str]:
-        """Every status a ticket of this project can have."""
+    def statuses(self, project: str) -> dict[str, str]:
+        """Every status a ticket of this project can have, with its category: new, indeterminate or done."""
         kinds = self._call("GET", f"project/{quote(project)}/statuses")
-        return sorted({status["name"] for kind in kinds for status in kind["statuses"]})
+        return dict(sorted((status["name"], status["statusCategory"]["key"]) for kind in kinds for status in kind["statuses"]))
 
     def _search(self, jql: str) -> list[dict]:
         query = {"jql": jql, "fields": "labels,status,assignee,updated", "maxResults": 100}
