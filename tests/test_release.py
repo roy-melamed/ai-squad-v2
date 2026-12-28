@@ -106,11 +106,19 @@ class Release(ReviewCase):
         self.clock.forward(3700)
         self.go(engine, looks=2)
         self.assertEqual(self.main("sub.py"), "")
-        self.assertIn("not in main yet: a check on GitHub failed", self.report())
+        self.assertIn("not in main yet: GitHub doesn't let it in, see pull request", self.report())
         self.github.checks = "clean"
         self.clock.forward(3700)
         self.go(engine, looks=2)
         self.assertEqual((self.main("sub.py"), len(self.releases())), ("sub.py", 1))
+
+    def test_it_goes_where_only_the_squad_may_merge(self):
+        self.github.checks, self.github.listed = "blocked", True
+        engine = self.squad([writes(GOOD)])
+        self.start(engine)
+        self.yes(engine)
+        self.assertEqual((self.main("sub.py"), len(self.releases())), ("sub.py", 1))
+        self.assertIn("in main and in production", self.report())
 
     def test_changes_that_only_main_has_are_never_lost(self):
         engine = self.squad([writes(GOOD)])

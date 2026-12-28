@@ -100,7 +100,7 @@ With `agent_review` on, you only approve epics. An agent reviews each pull reque
 - `deploy` runs on the server itself, with the new commit of `main` in `SQUAD_COMMIT`. If it fails you get an alert, and the squad tries again every hour. Without `deploy`, the comment says that nothing was deployed.
 - The comment on the ticket always says where the work is. After a deployment that worked, the ticket moves to Deployed to Production, if the board has that.
 
-If `main` is protected, allow the publishing app to merge there through pull requests. A change to `.github/workflows` needs a person, because the app has no right to workflows.
+If `main` is protected, allow the publishing app to merge there through pull requests. Keep the required checks in a rule that has no exception for it, because GitHub alone decides whether they have passed. A change to `.github/workflows` needs a person, because the app has no right to workflows.
 
 ### Finished work is tried first
 

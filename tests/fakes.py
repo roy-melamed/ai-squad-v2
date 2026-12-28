@@ -243,6 +243,7 @@ class FakeGitHub(Server):
         super().__init__()
         self.root, self.pulls, self.app = folder, [], None
         self.checks = "clean"  # what GitHub says about a pull request into another branch than stage
+        self.listed = False  # our app may merge where others can't: GitHub calls that blocked all the same
         self.reviews, self.strict = [], False  # strict: merge only what a review approved and what holds all of the base
         seed = folder / "seed"
         seed.mkdir(parents=True)
@@ -300,7 +301,7 @@ class FakeGitHub(Server):
                 if (last.get("state"), last.get("commit_id")) == ("APPROVED", now["head"]["sha"]) else "blocked"
         if path.endswith("/merge"):
             data = json.loads(body)
-            if pull["mergeable_state"] not in ("clean", "unstable", "has_hooks"):
+            if pull["mergeable_state"] not in ("clean", "unstable", "has_hooks") and not (self.listed and pull["base"] != "stage"):
                 return 405, {"message": "Pull Request is not mergeable"}, ok
             if data["sha"] != now["head"]["sha"]:
                 return 409, {"message": "Head branch was modified. Review and try the merge again."}, ok
