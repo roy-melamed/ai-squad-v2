@@ -55,8 +55,9 @@ class Repo:
             raise Unavailable(f"git {args[0]} failed: {message}")
         return done.stdout.decode("utf-8", "surrogateescape")
 
-    def fetch(self) -> str:
-        """Bring the base branch up to date and return its commit."""
+    def fetch(self, branch: str = "") -> str:
+        """Bring a branch up to date, normally the base, and return its commit."""
+        branch = branch or self.base
         self.git_dir.parent.mkdir(parents=True, exist_ok=True)
         with open(f"{self.git_dir}.lock", "w") as lock:  # one worker at a time, across processes
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -66,9 +67,9 @@ class Repo:
                 rules.parent.mkdir(exist_ok=True)
                 # Keep files byte for byte. A project's own rules could otherwise rewrite line endings.
                 rules.write_text("* -text -filter -ident -working-tree-encoding\n")
-            self._git("fetch", "--quiet", "--no-tags", self.url, f"+refs/heads/{self.base}:refs/heads/{self.base}",
+            self._git("fetch", "--quiet", "--no-tags", self.url, f"+refs/heads/{branch}:refs/heads/{branch}",
                       online=True)
-            return self._git("rev-parse", f"refs/heads/{self.base}").strip()
+            return self._git("rev-parse", f"refs/heads/{branch}").strip()
 
     def export(self, commit: str, folder: Path) -> Path:
         """Write the files of a commit into a new, empty folder."""
@@ -92,6 +93,13 @@ class Repo:
             tree = self._git("write-tree", index=index).strip()
             left_out = self._git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", index=index, work=folder)
         return self._git("commit-tree", tree, "-p", parent, text=message).strip(), tree, left_out.split("\0")[:-1]
+
+    def has(self, commit: str, other: str) -> bool:
+        """Whether other is part of what led to commit."""
+        try:
+            return self.common(commit, other) == other
+        except Unavailable:  # it was never fetched, so it isn't
+            return False
 
     def common(self, one: str, other: str) -> str:
         """The newest commit that both build on."""

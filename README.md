@@ -2,9 +2,9 @@
 
 Assign a Jira epic to the squad, and approve the finished result.
 
-![You assign an epic or a ticket in Jira. For each ticket an agent builds the change, the squad runs the tests in a sealed container, and a second agent run reviews it. Mistakes go back to the builder. The squad merges into stage, tries the result in a real browser, and you approve it with the pictures.](docs/how-it-works.svg)
+![You assign an epic or a ticket in Jira. For each ticket an agent builds the change, the squad runs the tests in a sealed container, and a second agent run reviews it. Mistakes go back to the builder. The squad merges into stage, tries the result in a real browser, and you approve it with the evidence. Then it goes to main by itself.](docs/how-it-works.svg)
 
-A small service watches Jira. When someone on your list assigns work to the squad's account, a coding agent writes each change, the service runs the project's own tests, another run of an agent reviews the pull request, and the squad merges it into `stage`. Then it tries the finished work, in a real browser or with real API calls. If that has something to show, you get the pictures or the calls with their answers, what you can do now and what is limited, and you decide. If not, it finishes by itself. Only a person merges to `main`.
+A small service watches Jira. When someone on your list assigns work to the squad's account, a coding agent writes each change, the service runs the project's own tests, another run of an agent reviews the pull request, and the squad merges it into `stage`. Then it tries the finished work, in a real browser or with real API calls. If that has something to show, you get the pictures or the calls with their answers, what you can do now and what is limited, and you decide. If not, it finishes by itself. With `release` on, your approval is the last step: the squad merges exactly what it tried into `main` and runs your deployment.
 
 The tickets move on the board by themselves, and a comment on each says how it went and what it cost. Nothing is set up per ticket.
 
@@ -39,6 +39,7 @@ Start with `engine.py`. It holds the whole flow and every decision about failure
 | `squad/store.py` | The database: tickets, claims, runs and their cost |
 | `squad/agents/` | The contract for any coding agent, and the Claude connector |
 | `squad/sandbox.py` | The containers |
+| `squad/release.py` | From approved to `main` and to production |
 | `squad/tour.py` | The browser that tries finished work and takes the pictures |
 | `squad/feed.py`, `squad/watch.py` | The live feed of what the agents do, and the view of it |
 | `squad/repo.py` | Git, kept away from the agent |
@@ -89,6 +90,18 @@ If you move a ticket by hand while the squad works on it, it stays where you put
 
 With `agent_review` on, you only approve epics. An agent reviews each pull request with a GitHub App of its own, and the squad merges it into `stage`. When all tickets of an epic are merged, the epic comes to you in Evidence Review, unless the project has a demo and there is neither a picture nor an API call to show. Boards of team-managed Jira projects don't show epics as cards, so there open it by its link or from the list. Move it to Approved to finish it, or write a comment and assign it to the squad. A ticket without an epic goes straight to Done, unless the project has a demo and there is a picture or an API call to show. The second app needs the rights to write pull requests and contents, because GitHub counts only reviews from accounts that can write. The squad uses it for reviews and nothing else. Its settings go under `[reviewer]`.
 
+### Approved means released
+
+`release = "main"` in a project with `agent_review` takes finished work the rest of the way. `deploy` is a command of your own that brings it to production.
+
+- Your approval in Jira starts it. Work with nothing to show, which finishes by itself, is released by itself too.
+- The squad opens a pull request into `main` with exactly the commit it tried, waits for GitHub's checks and merges it. `main` must hold nothing that `stage` lacks.
+- Work that isn't approved never goes along. If an approved epic builds on one that still waits for you, it waits too, and its comment names the other one.
+- `deploy` runs on the server itself, with the new commit of `main` in `SQUAD_COMMIT`. If it fails you get an alert, and the squad tries again every hour. Without `deploy`, the comment says that nothing was deployed.
+- The comment on the ticket always says where the work is. After a deployment that worked, the ticket moves to Deployed to Production, if the board has that.
+
+If `main` is protected, allow the publishing app to merge there through pull requests. A change to `.github/workflows` needs a person, because the app has no right to workflows.
+
 ### Finished work is tried first
 
 With a `[projects.KEY.demo]` section, nothing counts as finished before the squad has tried it. After the merge it starts the app in a closed container. An agent plans the steps from the ticket. The squad takes them, in a real browser that makes pictures or with real API calls, and records what happens. Then an agent looks at that the way a person would.
@@ -100,7 +113,7 @@ With a `[projects.KEY.demo]` section, nothing counts as finished before the squa
 - If the app doesn't start, a step keeps failing or the pictures or answers are wrong, the ticket is stopped with the reason. Write a comment and assign it back for a repair, or assign it back without one to only try again.
 - `update` is a command of your own that brings the demo people open up to date. It runs on the server itself with the merged commit in `SQUAD_COMMIT`, so don't let it run files from the project outside a container. Its last line goes into the report, and so does a failure.
 
-Without `agent_review`, `merge_on_approval` decides. It is off at first. When it is on, the squad merges only the commit it tested, only into the project's `base`, never into `main`, and only when GitHub calls the pull request clean. Otherwise the ticket comes back to you with the reason. Without it, or without a status called Approved, you approve by merging the pull request.
+Without `agent_review`, `merge_on_approval` decides. It is off at first. When it is on, the squad merges only the commit it tested, only into the project's `base`, and only when GitHub calls the pull request clean. Otherwise the ticket comes back to you with the reason. Without it, or without a status called Approved, you approve by merging the pull request.
 
 A new round has a comment of its own, so a question stays on the ticket. The cost and time limits for one ticket count all its rounds.
 

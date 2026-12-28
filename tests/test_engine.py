@@ -75,6 +75,7 @@ class Case(unittest.TestCase):
             engine.poll()
             while engine.work():
                 pass
+            engine.releases.look()
 
     def report(self, key="DEMO-1", round=1):
         mine = [plain(c["body"]) for c in self.jira.issues[key]["comments"] if c["author"]["accountId"] == BOT]

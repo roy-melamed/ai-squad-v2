@@ -33,11 +33,13 @@ With `agent_review` on, an agent decides about each ticket and a person only abo
 1. **Check.** Another run of an agent, with read-only tools, gets the ticket and the change. A bot of its own approves the pull request or asks for changes. Changes go back to the builder, twice at most, and then a person is asked.
 2. **Merge.** The publishing bot merges exactly the approved commit once GitHub allows it. If newer work reached `stage` first, the squad takes that in, and tests and reviews the result again.
 3. **Show.** In a project with a demo, the merged work is started and tried, in a real browser or with API calls. An agent writes the steps, and the service takes them, makes the pictures and calls, and records the answers. The agent has no hand in what is recorded. Another run then compares that with what was asked for.
-4. **Evidence.** When all tickets of an epic are merged, the epic moves to Evidence Review with the pictures or API calls, what a person can do now, what is limited, and links to the pull requests. A person moves it to Approved. In a project with a demo, an epic with neither to show is finished without asking.
+4. **Evidence.** When all tickets of an epic are merged, the epic moves to Evidence Review with the pictures or API calls, what a person can do now, what is limited, and links to the pull requests. A person moves it to Approved. With `release` on, that takes it to `main` and to production. In a project with a demo, an epic with neither to show is finished without asking.
 
 ## Decisions worth explaining
 
 **No evidence, no question.** Asking a person to approve something they can't look at only teaches them to click. So a person is asked when there are pictures, or API calls with their answers, and the comment starts with them. Which files can matter is a setting. Whether a change to them has a call to show is an agent's judgement, and it is told to try when in doubt. How the work was tested and reviewed is one click away in the pull request.
+
+**An approval is the release.** Approved work once waited on `stage` for somebody to merge it to `main`, and nobody did. A person decides once, when they look at the evidence, so a second step only adds a place to forget. The release is a pull request with the commit that was tried, so what goes out is what was approved, and the rules of `main` still count. A release never holds work that waits for approval or was turned down: the squad remembers every commit it merged into `stage` and for which ticket. One stubborn epic can therefore hold back newer ones. That is the price of one shared `stage`, and the comment names it.
 
 **Two branches, no `dev`.** Tickets are tested and reviewed before they reach `stage`, and one squad works on one ticket at a time. A `dev` branch below it would hold the same commits. [From an idea to a project](new-project.md) says when that changes, and what it can't do.
 
@@ -59,7 +61,7 @@ With `agent_review` on, an agent decides about each ticket and a person only abo
 
 **An approval is two changes by one person on the list, after the review began.** The status went to Approved and the ticket went to the squad. The service checks both in the ticket's history. When it gives a ticket to someone it first records the newest change it knows, so an older approval never counts and an answer that arrives during a crash isn't lost.
 
-**Merging is off until someone turns it on.** Then an approval merges exactly the tested commit, into `base` only, and never into `main`. GitHub gets the commit with the request and refuses if the pull request holds another one.
+**Merging is off until someone turns it on.** Then an approval merges exactly the tested commit, into `base` only. GitHub gets the commit with the request and refuses if the pull request holds another one.
 
 **With `agent_review`, a person approves results and not pull requests.** The rule on `stage` still asks for a review, and the reviewing bot gives it. GitHub counts only reviews from accounts that can write, so that bot has the right to, but the squad uses it for reviews and nothing else. The publishing bot can't approve its own work, and neither key ever reaches an agent. The builder and the reviewer may be the same model, so the review is a second look and not a guarantee. The reviewer isn't shown what the builder says about its own work. Any answer but a clear approval counts as an objection. Finish the epics in work before switching it on, because they were begun as one pull request.
 

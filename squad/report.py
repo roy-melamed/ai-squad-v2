@@ -36,7 +36,8 @@ def call_lines(calls) -> list:
     return lines + ([f"Calls that worked too and aren't shown: {len(calls) - CALLS}"] if len(calls) > CALLS else [])
 
 
-def jira_comment(ticket, spent: dict, squad: str, next_step: str, parts=(), shown: dict | None = None) -> list:
+def jira_comment(ticket, spent: dict, squad: str, next_step: str, parts=(), shown: dict | None = None,
+                 release: str = "") -> list:
     """squad is the name of the squad's own Jira account, and next_step what a person can do with finished work.
 
     parts are the merged tickets of an epic that waits for approval. shown is what came of trying the finished work in
@@ -91,6 +92,8 @@ def jira_comment(ticket, spent: dict, squad: str, next_step: str, parts=(), show
                  if ticket["needs_usd"] else f"It continues by itself, next try {when(ticket['wait_until'])}."]
     else:
         lines = ["Working on it."]
+    if release:
+        lines.insert(1, ("Release", release))
     if spent["runs"]:
         lines.append(("Cost so far", money(spent)))
     return [line for line in lines if line]

@@ -31,13 +31,13 @@ Once the interview is over, work starts without another question. End it with a 
 ## 4. Two branches
 
 - `stage` is where finished tickets come together. It does what other teams use `dev` for.
-- `main` is what a person has released.
+- `main` is what is approved. An approval in Jira takes the work there and to production, without another step.
 
 Every ticket is tested and reviewed on its own branch, before it reaches `stage`. The finished epic is then tried from `stage`. A third branch between them would hold the same commits, because the squad works on one ticket at a time, and it would add one more merge that can go wrong.
 
 Add one when that stops being true: when several people or squads work at the same time, or when testers need a running copy that must not change while the next tickets are merged.
 
-What this can't do: work from an epic that the person turns down is already in `stage`. It is corrected there by another round, and it must not go to `main` before that.
+What this can't do: work from an epic that the person turns down is already in `stage`. It is corrected there by another round. Until then the squad keeps it out of `main`, and also what was built on top of it.
 
 ## 5. The Jira project
 
@@ -57,7 +57,8 @@ Only statuses that are used. Each needs the right category, because Jira's repor
 
 ## 6. The repository and the settings
 
-- Create `main` and `stage`, protect both, and give both of the squad's GitHub apps access.
+- Create `main` and `stage`, protect both, and give both of the squad's GitHub apps access. Let the publishing app merge into `main` through pull requests.
 - Start with what the tests and the app need to run. Tests have no network, so every package must be installed by `setup` from what is already on `stage`.
 - Add the project's section to the settings, with `agent_review` and a `demo` that starts everything a person or a program can use.
+- Decide in the interview where production is, who can reach it and what it costs. Then set `release` and `deploy`.
 - Keep the first epic small, but complete from the first screen or call to the stored data. It shows early whether the setup is right.
