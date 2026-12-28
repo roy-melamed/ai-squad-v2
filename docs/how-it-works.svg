@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="470" viewBox="0 0 1000 470" role="img" aria-labelledby="title desc">
   <title id="title">How AI Squad V2 works</title>
-  <desc id="desc">You assign an epic in Jira. For each ticket an agent builds the change, the project's own tests run sealed container, and another agent run reviews it. Failed tests or objections go back to the builder. The squad merges approved work into stage, tries the finished work in a real browser or with real API calls, and you approve it with the evidence in front of you.</desc>
+  <desc id="desc">You assign an epic in Jira. For each ticket an agent builds the change, the project's own tests run sealed container, and another agent run reviews it. Failed tests or objections go back to the builder. The squad merges approved work into stage, tries the finished work in a real browser or with real API calls, and you approve it with the evidence in front of you. What you approve goes to main by itself, and on to production if you set that up.</desc>
   <style>
     text { font-family: "Helvetica Neue",Arial,"Liberation Sans",sans-serif; fill: #f3f7ff }
     .cap { font-size: 17px; font-weight: 700; letter-spacing: 2px; fill: #a6bce7 }
@@ -46,7 +46,7 @@
   <text x="46" y="329" class="who" style="fill:#a6bce7">SQUAD</text>
   <text x="46" y="364" class="step">Merge</text>
   <text x="46" y="392" class="note">exactly the reviewed commit</text>
-  <text x="46" y="416" class="note">into stage, never into main</text>
+  <text x="46" y="416" class="note">into stage</text>
   <rect x="355" y="300" width="290" height="136" rx="12" fill="#1a3052" stroke="#395171" stroke-width="2"/>
   <text x="371" y="329" class="who" style="fill:#a6bce7">SQUAD</text>
   <text x="371" y="364" class="step">Try it</text>
@@ -55,8 +55,8 @@
   <rect x="680" y="300" width="290" height="136" rx="12" fill="#4a3a1c" stroke="#ffd48a" stroke-width="2"/>
   <text x="696" y="329" class="who" style="fill:#ffd48a">YOU</text>
   <text x="696" y="364" class="step">Approve</text>
-  <text x="696" y="392" class="note">the result, with evidence</text>
-  <text x="696" y="416" class="note">and its limits in front of you</text>
+  <text x="696" y="392" class="note">the result. What you approve</text>
+  <text x="696" y="416" class="note">goes to main by itself</text>
   <path class="line" marker-end="url(#a)" d="M920 210V278H175V294"/>
   <path class="line" marker-end="url(#a)" d="M325 368H349"/>
   <path class="line" marker-end="url(#a)" d="M650 368H674"/>

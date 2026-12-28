@@ -55,7 +55,9 @@ image = "python:3.12-slim"
 setup = "pip install -r requirements.txt"
 test = "python3 -m unittest"
 # agent_review = true          # an agent reviews and the squad merges into base; you approve epics
-# merge_on_approval = true     # Approved in Jira lets the squad merge into base, never into main
+# release = "main"             # with agent_review: approved work goes on into main by itself
+# deploy = "/etc/squad/deploy.sh"   # then your own command, to bring main to production
+# merge_on_approval = true     # without agent_review: Approved in Jira lets the squad merge into base
 
 # [projects.DEMO.demo]         # with agent_review: finished work is tried before it counts
 # start = "python3 app.py"     # starts the app on 127.0.0.1, in the project's container and without a network

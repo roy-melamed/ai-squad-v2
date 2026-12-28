@@ -41,7 +41,15 @@ def run(engine: Engine) -> None:
             engine.stop.wait(5)
 
     engine.store.set_note("sign_of_life", None)  # say at once that we are back
-    threads = [threading.Thread(target=worker) for _ in range(engine.config.workers)]
+    def releaser():  # apart from the rest, because bringing something to production can take a while
+        while not engine.stop.is_set():
+            try:
+                engine.releases.look()
+            except Exception:
+                logging.getLogger("squad").exception("release fault")
+            engine.stop.wait(engine.config.poll_seconds)
+
+    threads = [threading.Thread(target=worker) for _ in range(engine.config.workers)] + [threading.Thread(target=releaser)]
     for thread in threads:
         thread.start()
     while not engine.stop.is_set():
@@ -171,6 +179,7 @@ def main() -> int:
                 engine.poll()
                 while not stop.is_set() and engine.work():
                     pass
+                engine.releases.look()
     return 0
 
 

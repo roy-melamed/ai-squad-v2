@@ -242,6 +242,7 @@ class FakeGitHub(Server):
     def __init__(self, folder: Path, files: dict[str, str]):
         super().__init__()
         self.root, self.pulls, self.app = folder, [], None
+        self.checks = "clean"  # what GitHub says about a pull request into another branch than stage
         self.reviews, self.strict = [], False  # strict: merge only what a review approved and what holds all of the base
         seed = folder / "seed"
         seed.mkdir(parents=True)
@@ -295,7 +296,7 @@ class FakeGitHub(Server):
         if self.strict and pull["state"] == "open":
             last = next((r for r in reversed(self.reviews) if r["pull"] == pull["number"]), {})
             behind = git(self.bare, "rev-list", "--count", f"{pull['head']}..{pull['base']}") != "0"
-            pull["mergeable_state"] = now["mergeable_state"] = "behind" if behind else "clean" \
+            pull["mergeable_state"] = now["mergeable_state"] = "behind" if behind else self.checks if pull["base"] != "stage" else "clean" \
                 if (last.get("state"), last.get("commit_id")) == ("APPROVED", now["head"]["sha"]) else "blocked"
         if path.endswith("/merge"):
             data = json.loads(body)
@@ -304,7 +305,11 @@ class FakeGitHub(Server):
             if data["sha"] != now["head"]["sha"]:
                 return 409, {"message": "Head branch was modified. Review and try the merge again."}, ok
             pull |= {"state": "closed", "merged": True}
-            if self.strict:  # it holds all of the base, so moving the base there is the merge
+            if pull["base"] != "stage":  # as GitHub does it, with a commit that only this branch has
+                tree, base = git(self.bare, "rev-parse", f"{data['sha']}^{{tree}}"), git(self.bare, "rev-parse", pull["base"])
+                git(self.bare, "update-ref", f"refs/heads/{pull['base']}",
+                    git(self.bare, "commit-tree", tree, "-p", base, "-p", data["sha"], "-m", "Merge"))
+            elif self.strict:  # it holds all of the base, so moving the base there is the merge
                 git(self.bare, "update-ref", f"refs/heads/{pull['base']}", data["sha"])
             return 200, {"merged": True}, ok
         if request.command == "PATCH":

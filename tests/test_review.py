@@ -552,7 +552,7 @@ test = "t"
 agent_review = true
 %s"""
         file = self.folder / "squad.toml"
-        for more, words in (("", "needs a \\[reviewer\\]"), ('base = "main"\n[reviewer]\nagent = "claude"\napp_id = 6', "never merges into main"),
+        for more, words in (("", "needs a \\[reviewer\\]"), ('base = "main"\n[reviewer]\nagent = "claude"\napp_id = 6', "never works on main"),
                             ('[reviewer]\nagent = "claude"\napp_id = 5', "bot of its own"),
                             ('[reviewer]\nagent = "claude"', "bot of its own"), ('[reviewer]\nagent = "x"\napp_id = 6', "own section")):
             file.write_text(text % more)

@@ -275,6 +275,8 @@ class Board:
         if state == "merged":
             if (place.over or project.is_("done", place.status)) and not project.is_("approved", place.status):
                 target = place.status
+            if (self.store.note(f"released:{ticket['key']}") or {}).get("running"):
+                target = project.pick("released", there) or target
         elif not first and place.status not in (ticket["stands"], target):
             target = None
         return place, target, project.pick("approved", there)

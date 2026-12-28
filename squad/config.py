@@ -21,13 +21,14 @@ STATUSES = {
     "review": ("Evidence Review", "In Review", "Review", "Code Review"),  # a person's turn
     "approved": ("Approved",),
     "done": ("Done", "Merged", "Closed", "Resolved", "Approved"),
+    "released": ("Deployed to Production", "Released"),               # only after a deployment that worked
     "dropped": ("Removed from MVP", "Won't Do", "Cancelled", "Canceled"),  # nobody works on it any more
 }
 
 # Jira sorts each status into To Do, In Progress or Done, and its reports count by that. Approved may be either of the last two.
 CATEGORIES = {"new": "To Do", "indeterminate": "In Progress", "done": "Done"}
 BELONGS = {"todo": "new", "working": "indeterminate", "ready": "indeterminate", "review": "indeterminate", "done": "done",
-           "dropped": "done"}
+           "released": "done", "dropped": "done"}
 
 
 @dataclass(frozen=True)
@@ -103,6 +104,9 @@ class Project:
     merge_on_approval: bool = False                # an approval in Jira lets the squad merge into base
     agent_review: bool = False                     # an agent reviews, the squad merges, a person approves epics
 
+    release: str = ""                              # with agent_review: what is approved goes on into this branch, like main
+    deploy: str = ""                               # then run on the server, to bring that to production
+
     demo: Demo | None = None                       # with agent_review: finished work is tried before it counts
 
     def names(self, role: str) -> tuple[str, ...]:
@@ -173,10 +177,14 @@ def load(path: str | Path) -> Config:
             raise ValueError(f"[projects.{project.key}.statuses] knows only {', '.join(STATUSES)}, not {', '.join(sorted(unknown))}")
         if project.demo and not project.agent_review:
             raise ValueError(f"[projects.{project.key}.demo] needs agent_review, because an agent tries the finished work")
+        if project.release and (not project.agent_review or project.release == project.base):
+            raise ValueError(f"[projects.{project.key}] release needs agent_review, and a branch other than base")
+        if project.deploy and not project.release:
+            raise ValueError(f"[projects.{project.key}] deploy needs release, because only that is brought to production")
         if project.agent_review and not config.reviewer:
             raise ValueError(f"[projects.{project.key}] agent_review needs a [reviewer]")
         if (project.merge_on_approval or project.agent_review) and project.base in ("main", "master"):
-            raise ValueError(f"[projects.{project.key}] {'agent_review' if project.agent_review else 'merge_on_approval'} never merges into {project.base}: a person does that")
+            raise ValueError(f"[projects.{project.key}] {'agent_review' if project.agent_review else 'merge_on_approval'} never works on {project.base}: set base to another branch, and release to {project.base}")
     if not config.jira.allowed:
         raise ValueError("[jira] allowed is empty, so nobody could start work")
     if not builders or set(builders) - set(agents):

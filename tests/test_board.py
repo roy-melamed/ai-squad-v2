@@ -439,7 +439,7 @@ class Approving(BoardCase):
         file = self.folder / "s.toml"
         file.write_text(text % '[projects.DEMO.statuses]\ndone = "Shipped"\n')
         self.assertEqual(load(file).projects["DEMO"].names("done"), ("Shipped",))
-        for more, words in (('base = "main"\n', "never merges into main"), ('statuses = {finished = "x"}\n', "finished")):
+        for more, words in (('base = "main"\n', "never works on main"), ('statuses = {finished = "x"}\n', "finished")):
             file.write_text(text % more)
             with self.assertRaisesRegex(ValueError, words):
                 load(file)

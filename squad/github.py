@@ -64,6 +64,9 @@ class GitHub:
     def edit_pull(self, repo: str, number: int, body: str) -> None:
         self._call("PATCH", repo, f"pulls/{number}", {"body": body})
 
+    def close_pull(self, repo: str, number: int) -> None:
+        self._call("PATCH", repo, f"pulls/{number}", {"state": "closed"})
+
     def pull(self, repo: str, number: int) -> dict:
         """Its state (open, merged or closed), what it holds, where it goes, and GitHub's word on merging it."""
         raw = self._call("GET", repo, f"pulls/{number}")

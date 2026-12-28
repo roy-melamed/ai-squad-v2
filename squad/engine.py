@@ -41,6 +41,7 @@ from .config import Config, Project, secret
 from .errors import LostClaim, NeedsPerson, Rejected, Stopping, Unavailable
 from .feed import Feed
 from .github import GitHub
+from .release import Releases
 from .repo import Repo
 from .store import ACTIVE, Store
 
@@ -65,6 +66,7 @@ class Engine:
         self.stop = stop or threading.Event()
         self.feed = Feed(config.data)
         self.board = Board(config, store, jira, github, clock, self.alert)
+        self.releases = Releases(config, store, github, self._repo, clock, self.alert)
         self.steps = {"build": self._build, "test": self._test, "publish": self._publish, "check": self._check,
                       "update": self._update, "show": self._show}
         one = config.reviewer  # a bot of its own, used for reviews and nothing else
@@ -126,6 +128,9 @@ class Engine:
             if not self._merge(ticket, project, pull):
                 return
             pull = {"state": "merged"}
+        if pull["state"] == "merged" and ticket["commit_sha"]:  # a later round forgets it, and the release must not
+            name = f"on base:{ticket['epic'] or key}"
+            self.store.set_note(name, sorted({*(self.store.note(name) or ()), ticket["commit_sha"]}))
         if pull["state"] != "open":
             # An epic goes last, so that a crash halfway leaves something to continue from.
             parts = [part for part in self.store.part_of(key) if part["state"] == "review"]
@@ -759,11 +764,16 @@ class Engine:
         evidence = self._is_evidence(ticket)
         after = ("The squad merges it as soon as GitHub allows." if merges else "Merge the pull request to finish.") \
             if ticket["approved"] else self.board.evidence_step(approve) if evidence else self.board.next_step(project, approve) if project else ""
+        if evidence and project and project.release and not ticket["approved"]:
+            after += f" Approving it also releases it{' to production' if project.deploy else f' into {project.release}'}."
+        where = self.releases.text(ticket)
         lines = report.jira_comment(ticket, self.store.spent(ticket, parts=True), self.jira.name, after,
                                     [part for part in self.store.part_of(key) if part["state"] == "merged"] if evidence else (),
-                                    self._shown(ticket))
+                                    self._shown(ticket), where)
         title = self.jira.title(key, ticket["round"])
-        return self.store.save(ticket, comment_id=self.jira.put_comment(key, title, lines, ticket["comment_id"]))
+        ticket = self.store.save(ticket, comment_id=self.jira.put_comment(key, title, lines, ticket["comment_id"]))
+        self.store.set_note(f"release told:{key}", where)
+        return ticket
 
     def _shown(self, ticket) -> dict | None:
         """What came of trying this round's work in a browser, if it got that far."""
