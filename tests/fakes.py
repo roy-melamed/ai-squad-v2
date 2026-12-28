@@ -92,6 +92,7 @@ class FakeJira(Server):
         self.read_only, self.rights = False, {"BROWSE_PROJECTS", "EDIT_ISSUES", "ADD_COMMENTS", "EDIT_OWN_COMMENTS",
                                               "TRANSITION_ISSUES", "ASSIGN_ISSUES", "ASSIGNABLE_USER", "CREATE_ATTACHMENTS"}
         self.over = {"Done", "Deployed to Production"}  # what Jira itself counts as finished
+        self.categories = {}  # only for a status in an unusual category
         self.board = ["To Do", "In Progress", "Code Review", "In Review", "Evidence Review", "Approved", "Done"]
 
     def _next(self):
@@ -120,7 +121,8 @@ class FakeJira(Server):
         self.issues[key]["status"] = self.status(status)
 
     def status(self, name):
-        return {"name": name, "statusCategory": {"key": "done" if name in self.over else "indeterminate"}}
+        return {"name": name, "statusCategory": {"key": self.categories.get(name) or (
+            "done" if name in self.over else "new" if name == self.board[0] else "indeterminate")}}
 
     def assign(self, key, person, by=ROY):
         self._log(key, by, "assignee", (self.issues[key]["assignee"] or {}).get("accountId"), person)
@@ -191,7 +193,7 @@ class FakeJira(Server):
             return 200, page | ({} if page["isLast"] else {"nextPageToken": str(start + size)}), ok
         _, key, *rest = path.split("/")
         if path.startswith("project/"):
-            return 200, [{"name": "Task", "statuses": [{"name": name} for name in self.board]}], ok
+            return 200, [{"name": "Task", "statuses": [self.status(name) for name in self.board]}], ok
         issue = self.issues.get(key)
         if not issue:
             return 404, {}, ok

@@ -10,7 +10,7 @@ The tickets move on the board by themselves, and a comment on each says how it w
 
 You choose how much the squad may do. Without the settings `agent_review` and `[projects.KEY.demo]`, it stops at a tested pull request that waits for your review.
 
-[How it works, and why](docs/design.md) · [Try it without any account](#try-it-without-any-account) · [What you do on the board](#on-the-board)
+[How it works, and why](docs/design.md) · [From an idea to a project](docs/new-project.md) · [Try it without any account](#try-it-without-any-account) · [What you do on the board](#on-the-board)
 
 ## Why it tries the work itself
 

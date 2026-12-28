@@ -1,6 +1,8 @@
 # Working on this code
 
-Read [docs/design.md](docs/design.md) first. It says why things are the way they are.
+Read [docs/design.md](docs/design.md) first. It says why things are the way they are. New projects and larger pieces of work begin as [docs/new-project.md](docs/new-project.md) says, with an interview and not with a document to approve.
+
+Doubt what you are asked for as well as your own first idea. If something is wrong or unneeded, say so with the reason before you build it. The person decides.
 
 - Keep it small. Standard library only, and no new package without a good reason.
 - These rules hold for every change:
