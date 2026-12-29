@@ -25,6 +25,7 @@ class ShowCase(ReviewCase):
     def setUp(self):
         super().setUp()
         self.demo()
+        self.jira.issues["DEMO-1"]["labels"].append("squad-ask")
 
     def demo(self, **how):
         self.project(agent_review=True, demo=Demo(**{"start": "run it", "port": 80, "visible": ("sub.py",), "api": ()} | how))
@@ -56,6 +57,24 @@ class OneTicket(ShowCase):
         self.go(engine, looks=2)
         self.assertEqual((self.row(engine)["state"], self.jira.at("DEMO-1")[0]), ("merged", "Done"))
         self.assertIn("Approved. This ticket is finished.", self.report())
+
+    def test_a_single_ticket_is_tried_and_then_finished_without_a_person(self):
+        self.jira.issues["DEMO-1"]["labels"].remove("squad-ask")
+        engine = self.squad([writes(GOOD)])
+        self.start(engine)
+        self.assertEqual((self.row(engine)["state"], self.jira.at("DEMO-1")), ("merged", ("Done", BOT)))
+        self.assertNotIn("Evidence Review", self.path())
+        for words in ("A single ticket needs no approval", PLAIN, "It adds", "in the pull request ("):
+            self.assertIn(words, self.report())
+        for words in ("Ready for your approval", "changed nothing that a picture", "What changed"):
+            self.assertNotIn(words, self.report())
+
+    def test_a_single_ticket_that_is_not_right_still_stops(self):
+        self.jira.issues["DEMO-1"]["labels"].remove("squad-ask")
+        engine = self.squad([writes(GOOD)], [tours(), says(False, "It is a dropdown.")])
+        self.start(engine)
+        self.assertEqual((self.row(engine)["state"], self.jira.at("DEMO-1")[1]), ("blocked", ROY))
+        self.assertIn("isn't right yet: It is a dropdown.", self.report())
 
     def media(self):
         body = next(c["body"] for c in reversed(self.jira.issues["DEMO-1"]["comments"]) if c["author"]["accountId"] == BOT)

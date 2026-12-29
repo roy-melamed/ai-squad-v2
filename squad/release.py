@@ -1,6 +1,6 @@
 """What was approved goes to main, and from there to production.
 
-Approving is the person's part. Everything after it happens here, by itself. The release is a pull
+Approving an epic is the person's part, and a single ticket needs nobody. Everything after it happens here, by itself. The release is a pull
 request that holds exactly the commit that was tried, so main's own rules and checks still apply.
 Work that nobody approved yet never travels along: what builds on it waits for it.
 """
@@ -174,7 +174,7 @@ class Releases:
         return (f"Release {', '.join(row['key'] for row in rows)}"[:200],
                 "Finished work goes to " + project.release + ":\n\n"
                 + "\n".join(f"- [{row['key']}]({self.config.jira.link(row['key'])}): "
-                            + ("approved" if row["approved"] else "nothing in it to look at, so nobody was asked") for row in rows)
+                            + ("approved" if row["approved"] else "tried by the squad, no approval needed") for row in rows)
                 + f"\n\nThe files are exactly those that were tried, commit {now['commit']}.")
 
     def _stuck(self, project, now: dict, why: str) -> None:

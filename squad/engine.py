@@ -12,8 +12,8 @@ With agent_review on, an agent decides about each ticket, and a person about epi
 
 With a demo in the project's settings, nothing counts as finished before it was tried:
 
-    ... -> merging -> show -> review, with pictures, for an epic and for all that can be seen
-                           -> merged, for the rest, once the demo still opens
+    ... -> merging -> show -> review, with pictures, for an epic that can be seen
+                           -> merged, for a ticket without the label squad-ask, and for what has nothing to show
 
 Every step reads its input from the database and writes its result there, so
 the process can die at any line and another one carries on. Any step can also
@@ -149,7 +149,7 @@ class Engine:
 
     @staticmethod
     def _is_evidence(ticket) -> bool:
-        """Merged work that waits for a person to approve it: an epic, or a ticket whose result can be seen."""
+        """Merged work that waits for a person to approve it: an epic, or a ticket with the label for that."""
         return ticket["state"] == "review" and not ticket["pr_number"] and not ticket["epic"]
 
     def _merge(self, ticket, project, pull) -> bool:
@@ -635,13 +635,14 @@ class Engine:
             else:
                 log.info("%s changes nothing that a caller of the API would notice, the agent says", key)
                 keep(api=False)
-        asks = seen["visible"] or seen.get("api", False)  # without anything to look at, a person has nothing to approve
+        evidence = seen["visible"] or seen.get("api", False)  # without anything to look at, a person has nothing to approve
+        asks = evidence and bool(self.store.note(f"epic:{key}") or self.store.note(f"ask:{key}"))  # and small work asks nobody
         if "steps" not in seen:
             keep(steps=[{"do": "open", "on": project.demo.path}, {"do": "picture", "text": "The demo still opens"}])
         if "pictures" not in seen:
             shown = self._try(ticket, project, repo, seen, lost)
             error = shown.error or ("" if shown.pictures or shown.calls else "the steps take no picture and show no API call")
-            if error and shown.started and asks and seen["tries"] + 1 < TOURS:
+            if error and shown.started and evidence and seen["tries"] + 1 < TOURS:
                 del seen["steps"]  # the steps may be wrong, or the work. An agent looks at what happened
                 return keep(tries=seen["tries"] + 1, error=f"{error}\nThe page then showed:\n{shown.shows}")
             if error:
@@ -652,7 +653,7 @@ class Engine:
                 (place / f"{number}.jpg").write_bytes(picture)
             keep(pictures=[{"caption": caption, "shows": words} for caption, _, words in shown.pictures],
                  calls=list(shown.calls), faults=list(shown.faults))
-        if asks and "good" not in seen:
+        if evidence and "good" not in seen:
             result = self._look(ticket, project, repo, seen["commit"], report.look_prompt(self._wanted(ticket), seen), lost, place)
             if not result:
                 return
