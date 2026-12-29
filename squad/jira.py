@@ -44,6 +44,7 @@ class Ticket:
     said: int = 0       # the newest comment from someone on the list
     edited: int = 0     # their newest change to the title or description
     level: str = "standard"   # from the labels squad-light and squad-heavy
+    ask: bool = False   # from the label squad-ask: a person wants to approve it, though it is no epic
 
 
 @dataclass(frozen=True)
@@ -193,7 +194,8 @@ class Jira:
         return Ticket(key, fields["summary"], body, fields["status"]["name"], (fields.get("parent") or {}).get("key", ""),
                       fields["issuetype"].get("hierarchyLevel") == 1, labelled, by, at,
                       int(history[-1]["id"]) if history else 0, problem, by in self.s.allowed, moved,
-                      max((int(c["id"]) for c in said), default=0), edited, level)
+                      max((int(c["id"]) for c in said), default=0), edited, level,
+                      f"{self.s.label}-ask" in fields["labels"])
 
     def _history(self, key: str) -> list[dict]:
         changes, start = [], 0

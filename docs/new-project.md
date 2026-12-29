@@ -31,7 +31,7 @@ Once the interview is over, work starts without another question. End it with a 
 ## 4. Two branches
 
 - `stage` is where finished tickets come together. It does what other teams use `dev` for.
-- `main` is what is approved. An approval in Jira takes the work there and to production, without another step.
+- `main` is what is approved. An approval of an epic in Jira takes the work there and to production, without another step. A single ticket goes there by itself.
 
 Every ticket is tested and reviewed on its own branch, before it reaches `stage`. The finished epic is then tried from `stage`. A third branch between them would hold the same commits, because the squad works on one ticket at a time, and it would add one more merge that can go wrong.
 

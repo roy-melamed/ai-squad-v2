@@ -12,6 +12,7 @@ class Release(ReviewCase):
         super().setUp()
         git(self.github.bare, "branch", "main", "stage")
         self.out = self.folder / "deployed"
+        self.jira.issues["DEMO-1"]["labels"].append("squad-ask")
         self.set()
 
     def set(self, **how):
@@ -56,6 +57,7 @@ class Release(ReviewCase):
         engine = self.squad([writes(GOOD), writes(MORE)])
         self.start(engine)
         self.jira.add("DEMO-2", "Multiplication", "We need mul.")
+        self.jira.issues["DEMO-2"]["labels"].append("squad-ask")
         self.start(engine, "DEMO-2")
         self.yes(engine, "DEMO-2")
         self.assertEqual((self.releases(), self.main("mul.py")), ([], ""))
@@ -70,6 +72,7 @@ class Release(ReviewCase):
         self.start(engine)
         engine.store._run("UPDATE tickets SET state='blocked', commit_sha=NULL, round=2")  # another round forgets the old commit
         self.jira.add("DEMO-2", "Multiplication", "We need mul.")
+        self.jira.issues["DEMO-2"]["labels"].append("squad-ask")
         engine.agents["one"].moves = [writes(MORE)]
         self.start(engine, "DEMO-2")
         self.yes(engine, "DEMO-2")
@@ -96,6 +99,21 @@ class Release(ReviewCase):
         self.start(self.squad([writes(GOOD)], [says(True), nothing_to_show]), looks=6)
         self.assertEqual(self.main("sub.py"), "sub.py")
         self.assertIn("in main and in production", self.report())
+
+    def test_a_single_ticket_is_released_without_a_person(self):
+        self.jira.issues["DEMO-1"]["labels"].remove("squad-ask")
+        self.start(self.squad([writes(GOOD)]), looks=6)
+        self.assertEqual(self.main("sub.py"), "sub.py")
+        self.assertIn("in main and in production", self.report())
+        self.assertIn("tried by the squad, no approval needed", self.releases()[0]["body"])
+
+    def test_a_single_ticket_never_takes_unapproved_work_along(self):
+        engine = self.squad([writes(GOOD), writes(MORE)])
+        self.start(engine)
+        self.jira.add("DEMO-2", "Multiplication", "We need mul.")
+        self.start(engine, "DEMO-2", looks=6)
+        self.assertEqual((self.jira.at("DEMO-2")[0], self.releases(), self.main("mul.py")), ("Done", [], ""))
+        self.assertIn("It builds on DEMO-1, which isn't approved yet", self.report("DEMO-2"))
 
     def test_a_failed_check_keeps_it_out_and_says_so(self):
         engine = self.squad([writes(GOOD)])

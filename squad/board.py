@@ -12,7 +12,7 @@ the squad's account, and it comes back assigned to them when it needs them:
 An epic with tickets in it is one piece of work: its tickets are built one after
 the other on one branch, and only the epic comes back for review.
 
-With agent_review on, a person is asked only about epics. An agent reviews each
+With agent_review on, a person is asked only about epics, and tickets labelled squad-ask. An agent reviews each
 ticket's pull request and the squad merges it. An epic comes back when all of
 it is merged, with the evidence, and moving it to approved finishes it.
 
@@ -121,6 +121,7 @@ class Board:
             state = "epic" if children else "build"
             self.store.set_note(f"epic:{key}", {"by": found.by, "at": found.at, "about": f"{found.title}\n{body}"})
         self.store.set_note(f"level:{key}", found.level)
+        self.store.set_note(f"ask:{key}", found.ask)
         if self.store.start_round(key, project.key, found.title, body, self.clock(), state, found.by, found.last, epic, go_on):
             log.info("%s picked up%s", key, " with its tickets" if state == "epic" else "")
 

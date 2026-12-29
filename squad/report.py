@@ -64,6 +64,9 @@ def jira_comment(ticket, spent: dict, squad: str, next_step: str, parts=(), show
         lines = ["Merged. The squad now tries the finished work.", pull]
     elif state == "merging":
         lines = ["The reviewing agent approved it. The squad merges it as soon as GitHub allows.", pull, *work]
+    elif state == "merged" and not ticket["pr_number"] and not ticket["epic"] and not ticket["approved"] and (shown or {}).get("text"):
+        lines = ["Finished. The squad tried it. A single ticket needs no approval, so there is nothing to do here.", shown["text"],
+                 *pictures, demo, ("Tests and review", "in the pull request", ticket["pr_url"]) if pull else None]
     elif state == "merged" and not ticket["pr_number"] and not ticket["epic"]:
         lines = [("Approved. This ticket is finished." if ticket["pr_url"] else "Approved. This epic is finished.") if ticket["approved"]
                  else "Merged. This changed nothing that a picture or an API call could show, and the demo still opens.", pull, *pictures, demo,

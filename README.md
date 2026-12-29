@@ -79,7 +79,7 @@ You move and assign tickets, and need no label. "The squad" below is its Jira ac
 | Answer its question in a comment, and assign the ticket back | Starts another round with your answer |
 | Move finished work to Approved, and assign it to the squad | Merges it into `stage` and moves it to Done, if `merge_on_approval` is on |
 | Write in a comment what to change, and assign it to the squad | Changes the same pull request |
-| Move an epic, or a ticket with pictures, from Evidence Review to Approved | Finishes it. This needs `agent_review` |
+| Move an epic, or a ticket labelled `squad-ask`, from Evidence Review to Approved | Finishes it. This needs `agent_review` |
 | Merge or close the pull request on GitHub | Moves the ticket to Done, or back to To Do |
 
 When the squad needs you, it assigns the ticket to you: with a question, or in Evidence Review with a pull request. The tickets of an epic wait in Code Review, and only the epic comes to you.
@@ -88,13 +88,13 @@ Only people on the `allowed` list count, by the ticket's history in Jira. A tick
 
 If you move a ticket by hand while the squad works on it, it stays where you put it until the next round or the merge. The squad looks for a status by its usual names, such as In Review where there is no Evidence Review. Boards with other names set them under `[projects.KEY.statuses]`. A missing status or a move that Jira refuses never stops the work.
 
-With `agent_review` on, you only approve epics. An agent reviews each pull request with a GitHub App of its own, and the squad merges it into `stage`. When all tickets of an epic are merged, the epic comes to you in Evidence Review, unless the project has a demo and there is neither a picture nor an API call to show. Boards of team-managed Jira projects don't show epics as cards, so there open it by its link or from the list. Move it to Approved to finish it, or write a comment and assign it to the squad. A ticket without an epic goes straight to Done, unless the project has a demo and there is a picture or an API call to show. The second app needs the rights to write pull requests and contents, because GitHub counts only reviews from accounts that can write. The squad uses it for reviews and nothing else. Its settings go under `[reviewer]`.
+With `agent_review` on, you only approve epics, and single tickets that you labelled `squad-ask`. An agent reviews each pull request with a GitHub App of its own, and the squad merges it into `stage`. When all tickets of an epic are merged, the epic comes to you in Evidence Review, unless the project has a demo and there is neither a picture nor an API call to show. Boards of team-managed Jira projects don't show epics as cards, so there open it by its link or from the list. Move it to Approved to finish it, or write a comment and assign it to the squad. A ticket without an epic goes straight to Done. The second app needs the rights to write pull requests and contents, because GitHub counts only reviews from accounts that can write. The squad uses it for reviews and nothing else. Its settings go under `[reviewer]`.
 
 ### Approved means released
 
 `release = "main"` in a project with `agent_review` takes finished work the rest of the way. `deploy` is a command of your own that brings it to production.
 
-- Your approval in Jira starts it. Work with nothing to show, which finishes by itself, is released by itself too.
+- Your approval in Jira starts it. Work that finishes by itself, like a single ticket, is released by itself too.
 - The squad opens a pull request into `main` with exactly the commit it tried, waits for GitHub's checks and merges it. `main` must hold nothing that `stage` lacks.
 - Work that isn't approved never goes along. If an approved epic builds on one that still waits for you, it waits too, and its comment names the other one.
 - `deploy` runs on the server itself, with the new commit of `main` in `SQUAD_COMMIT`. If it fails you get an alert, and the squad tries again every hour. Without `deploy`, the comment says that nothing was deployed.
@@ -106,9 +106,10 @@ If `main` is protected, allow the publishing app to merge there through pull req
 
 With a `[projects.KEY.demo]` section, nothing counts as finished before the squad has tried it. After the merge it starts the app in a closed container. An agent plans the steps from the ticket. The squad takes them, in a real browser that makes pictures or with real API calls, and records what happens. Then an agent looks at that the way a person would.
 
-- Work that can be seen comes to you in Evidence Review, an epic as well as a ticket without one. `visible` says which files that means. The comment shows the pictures, with a few sentences on what you can do now and what is limited. Tests and reviews are in the pull requests.
-- Work that changes what an API call returns comes to you as well. The comment shows up to three real calls and their answers, cut short. The squad makes them on the merged work, so an agent can't make up an answer. `api` says which files can change an answer. Without it, that's every file. For those the agent decides whether there is a call to show.
+- An epic that can be seen comes to you in Evidence Review. `visible` says which files that means. The comment shows the pictures, with a few sentences on what you can do now and what is limited. Tests and reviews are in the pull requests.
+- An epic that changes what an API call returns comes to you as well. The comment shows up to three real calls and their answers, cut short. The squad makes them on the merged work, so an agent can't make up an answer. `api` says which files can change an answer. Without it, that's every file. For those the agent decides whether there is a call to show.
 - Calls reach only what `start` starts. If the page and the API are separate programs, start both.
+- A ticket without an epic is tried in the same way, but goes to Done by itself when the result is right. The pictures and calls stay in its comment. For a big single ticket that you want to approve, add the label `squad-ask` before you hand it over.
 - Work with neither a picture nor an API call to show, an epic too, goes to Done once the demo has opened. There is nothing to look at, so nobody is asked.
 - If the app doesn't start, a step keeps failing or the pictures or answers are wrong, the ticket is stopped with the reason. Write a comment and assign it back for a repair, or assign it back without one to only try again.
 - `update` is a command of your own that brings the demo people open up to date. It runs on the server itself with the merged commit in `SQUAD_COMMIT`, so don't let it run files from the project outside a container. Its last line goes into the report, and so does a failure.
@@ -126,7 +127,7 @@ Two labels of your own can choose how strong a model a ticket gets. Add one befo
 | `squad-light` | Small, clear changes. If the tests fail, the next try gets the standard model |
 | `squad-heavy` | Hard or wide changes |
 
-Without either, the ticket gets the standard model. The settings say which models these are.
+Without either, the ticket gets the standard model. The settings say which models these are. A third label, `squad-ask`, brings a single ticket to you for approval, as if it were an epic.
 
 ## Add another provider
 

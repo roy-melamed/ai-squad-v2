@@ -102,7 +102,7 @@ class Project:
     protected: tuple[str, ...] = (".github/*", ".claude/*")
     statuses: dict = field(default_factory=dict)   # the project's own names, like {done = "Shipped"}
     merge_on_approval: bool = False                # an approval in Jira lets the squad merge into base
-    agent_review: bool = False                     # an agent reviews, the squad merges, a person approves epics
+    agent_review: bool = False                     # an agent reviews, the squad merges, a person approves epics and what is labelled for it
 
     release: str = ""                              # with agent_review: what is approved goes on into this branch, like main
     deploy: str = ""                               # then run on the server, to bring that to production
